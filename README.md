@@ -2,7 +2,8 @@
 
 Aplicativo de **rádio web dos anos 80** simples, tranquilo e fácil de usar, construído com **Cloudflare Workers**, **Workers Static Assets**, **Cloudflare D1** e publicado ao vivo no **GitHub Pages**.
 
-**Acesse ao vivo:** https://paulorasec46-ctrl.github.io/radio-flashback-80/
+**Acesse ao vivo (Cloudflare Workers + D1):** https://radio-flashback-80.paulorasec46.workers.dev
+**Espelho estático (GitHub Pages):** https://paulorasec46-ctrl.github.io/radio-flashback-80/
 
 ## Recursos
 
