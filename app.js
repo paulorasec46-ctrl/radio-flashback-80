@@ -172,6 +172,8 @@
           currentUserId: parsed.currentUserId || null,
           favoritesByUser: parsed.favoritesByUser || {},
           customByUser: parsed.customByUser || {},
+          globalStations: Array.isArray(parsed.globalStations) ? parsed.globalStations : [],
+          hiddenStations: Array.isArray(parsed.hiddenStations) ? parsed.hiddenStations : [],
           messages: Array.isArray(parsed.messages) ? parsed.messages : [],
         };
       }
@@ -183,6 +185,8 @@
       currentUserId: null,
       favoritesByUser: {},
       customByUser: {},
+      globalStations: [],
+      hiddenStations: [],
       messages: [],
     };
   }
@@ -204,24 +208,30 @@
     return `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
 
+  const LOCAL_ADMIN_EMAIL = "paulorasec46@gmail.com";
+
+  function toLocalUserDto(u) {
+    return {
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      lastStationId: u.lastStationId || null,
+      createdAt: u.createdAt,
+      isAdmin: (u.email || "").toLowerCase() === LOCAL_ADMIN_EMAIL,
+    };
+  }
+
   async function localApiFetch(path, options = {}) {
     const method = (options.method || "GET").toUpperCase();
     const body = options.body ? JSON.parse(options.body) : {};
     const store = readLocalStore();
+    if (!Array.isArray(store.globalStations)) store.globalStations = [];
+    if (!Array.isArray(store.hiddenStations)) store.hiddenStations = [];
     const currentUser = store.users.find((u) => u.id === store.currentUserId) || null;
+    const isAdmin = currentUser ? toLocalUserDto(currentUser).isAdmin : false;
 
     if (path === "/api/auth/me" && method === "GET") {
-      return {
-        user: currentUser
-          ? {
-              id: currentUser.id,
-              name: currentUser.name,
-              email: currentUser.email,
-              lastStationId: currentUser.lastStationId || null,
-              createdAt: currentUser.createdAt,
-            }
-          : null,
-      };
+      return { user: currentUser ? toLocalUserDto(currentUser) : null };
     }
 
     if (path === "/api/auth/register" && method === "POST") {
@@ -256,15 +266,7 @@
       store.users.push(user);
       store.currentUserId = user.id;
       writeLocalStore(store);
-      return {
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          lastStationId: null,
-          createdAt: user.createdAt,
-        },
-      };
+      return { user: toLocalUserDto(user) };
     }
 
     if (path === "/api/auth/login" && method === "POST") {
@@ -280,15 +282,7 @@
       }
       store.currentUserId = user.id;
       writeLocalStore(store);
-      return {
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          lastStationId: user.lastStationId || null,
-          createdAt: user.createdAt,
-        },
-      };
+      return { user: toLocalUserDto(user) };
     }
 
     if (path === "/api/auth/logout" && method === "POST") {
@@ -300,8 +294,10 @@
     if (path === "/api/stations" && method === "GET") {
       const favorites = currentUser ? store.favoritesByUser[currentUser.id] || [] : [];
       const customStations = currentUser ? store.customByUser[currentUser.id] || [] : [];
+      const hiddenSet = new Set(store.hiddenStations);
+      const visibleCurated = FALLBACK_STATIONS.filter((s) => !hiddenSet.has(s.id));
       return {
-        stations: [...FALLBACK_STATIONS, ...customStations],
+        stations: [...store.globalStations, ...visibleCurated, ...customStations],
         favorites,
         lastStationId: currentUser ? currentUser.lastStationId || null : null,
       };
@@ -399,8 +395,89 @@
       if (!currentUser) throw new Error("Não autenticado.");
       const messageId = decodeURIComponent(path.slice("/api/messages/".length));
       store.messages = store.messages.filter(
-        (m) => !(m.id === messageId && m.userId === currentUser.id),
+        (m) => !(m.id === messageId && (isAdmin || m.userId === currentUser.id)),
       );
+      writeLocalStore(store);
+      return { ok: true };
+    }
+
+    if (path === "/api/admin/overview" && method === "GET") {
+      if (!isAdmin) throw new Error("Acesso restrito ao administrador da rádio.");
+      const hiddenSet = new Set(store.hiddenStations);
+      const curatedStations = FALLBACK_STATIONS.map((s) => ({ ...s, hidden: hiddenSet.has(s.id) }));
+      return {
+        stats: {
+          totalUsers: store.users.length,
+          totalMessages: store.messages.length,
+          totalActiveStations:
+            store.globalStations.length + curatedStations.filter((s) => !s.hidden).length,
+        },
+        users: store.users.map(toLocalUserDto),
+        globalStations: store.globalStations,
+        curatedStations,
+        messages: store.messages.slice(0, 50),
+      };
+    }
+
+    if (path === "/api/admin/stations" && method === "POST") {
+      if (!isAdmin) throw new Error("Acesso restrito ao administrador da rádio.");
+      const name = (body.name || "").trim();
+      const streamUrl = (body.streamUrl || "").trim();
+      if (name.length < 2) throw new Error("Informe um nome válido.");
+      if (!/^https?:\/\//i.test(streamUrl)) throw new Error("Link de streaming inválido.");
+      const station = {
+        id: `global-${makeLocalId()}`,
+        name,
+        frequency: (body.frequency || "WEB FM").trim().slice(0, 12) || "WEB FM",
+        genre: (body.genre || "Anos 80").trim().slice(0, 32) || "Anos 80",
+        tagline: (body.tagline || "Estação oficial da rádio").trim().slice(0, 90),
+        origin: (body.origin || "Brasil").trim().slice(0, 24) || "Brasil",
+        streamUrl,
+        createdAt: new Date().toISOString(),
+      };
+      store.globalStations.unshift(station);
+      writeLocalStore(store);
+      return { station };
+    }
+
+    if (path.startsWith("/api/admin/stations/") && method === "DELETE") {
+      if (!isAdmin) throw new Error("Acesso restrito ao administrador da rádio.");
+      const stationId = decodeURIComponent(path.slice("/api/admin/stations/".length));
+      store.globalStations = store.globalStations.filter((s) => s.id !== stationId);
+      writeLocalStore(store);
+      return { ok: true };
+    }
+
+    if (path === "/api/admin/stations/toggle-curated" && method === "POST") {
+      if (!isAdmin) throw new Error("Acesso restrito ao administrador da rádio.");
+      const stationId = (body.stationId || "").trim();
+      const set = new Set(store.hiddenStations);
+      let hidden = false;
+      if (set.has(stationId)) {
+        set.delete(stationId);
+      } else {
+        set.add(stationId);
+        hidden = true;
+      }
+      store.hiddenStations = Array.from(set);
+      writeLocalStore(store);
+      return { ok: true, hidden };
+    }
+
+    if (path.startsWith("/api/admin/users/") && method === "DELETE") {
+      if (!isAdmin) throw new Error("Acesso restrito ao administrador da rádio.");
+      const targetId = decodeURIComponent(path.slice("/api/admin/users/".length));
+      if (targetId === currentUser.id) throw new Error("Não é possível remover sua própria conta.");
+      store.users = store.users.filter((u) => u.id !== targetId);
+      store.messages = store.messages.filter((m) => m.userId !== targetId);
+      writeLocalStore(store);
+      return { ok: true };
+    }
+
+    if (path.startsWith("/api/admin/messages/") && method === "DELETE") {
+      if (!isAdmin) throw new Error("Acesso restrito ao administrador da rádio.");
+      const messageId = decodeURIComponent(path.slice("/api/admin/messages/".length));
+      store.messages = store.messages.filter((m) => m.id !== messageId);
       writeLocalStore(store);
       return { ok: true };
     }
@@ -488,6 +565,16 @@
       const initial = (state.user.name || "?").trim().charAt(0).toUpperCase();
       accountArea.innerHTML = "";
 
+      if (state.user.isAdmin) {
+        const adminBtn = document.createElement("button");
+        adminBtn.type = "button";
+        adminBtn.className = "btn btn-admin";
+        adminBtn.id = "open-admin-btn";
+        adminBtn.textContent = "Painel Admin";
+        adminBtn.addEventListener("click", openAdminModal);
+        accountArea.append(adminBtn);
+      }
+
       const pill = document.createElement("div");
       pill.className = "user-pill";
 
@@ -499,6 +586,13 @@
       nameEl.textContent = state.user.name;
 
       pill.append(avatar, nameEl);
+
+      if (state.user.isAdmin) {
+        const badge = document.createElement("span");
+        badge.className = "admin-badge";
+        badge.textContent = "Admin";
+        pill.append(badge);
+      }
 
       const logoutBtn = document.createElement("button");
       logoutBtn.type = "button";
@@ -702,12 +796,12 @@
       contentWrap.append(meta, text);
       item.append(contentWrap);
 
-      if (state.user && state.user.id === msg.userId) {
+      if (state.user && (state.user.id === msg.userId || state.user.isAdmin)) {
         const delBtn = document.createElement("button");
         delBtn.type = "button";
         delBtn.className = "card-action-btn danger";
-        delBtn.title = "Apagar meu recado";
-        delBtn.setAttribute("aria-label", "Apagar meu recado");
+        delBtn.title = state.user.id === msg.userId ? "Apagar meu recado" : "Remover recado (Admin)";
+        delBtn.setAttribute("aria-label", delBtn.title);
         delBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
         delBtn.addEventListener("click", () => deleteMessage(msg.id));
         item.append(delBtn);
@@ -1157,10 +1251,336 @@
   wallLoginLink.addEventListener("click", () => openAuthModal("register"));
   wallForm.addEventListener("submit", handleWallSubmit);
 
+  // --- Share Modal ---
+  const openShareBtn = document.getElementById("open-share-btn");
+  const shareModal = document.getElementById("share-modal");
+  const closeShareModalBtn = document.getElementById("close-share-modal");
+  const shareLinkInput = document.getElementById("share-link-input");
+  const copyShareLinkBtn = document.getElementById("copy-share-link-btn");
+  const whatsappShareBtn = document.getElementById("whatsapp-share-btn");
+
+  function getShareUrl() {
+    return `${window.location.origin}${window.location.pathname}`;
+  }
+
+  function openShareModal() {
+    const shareUrl = getShareUrl();
+    shareLinkInput.value = shareUrl;
+    const text = `Ouça comigo a Rádio Flashback 80 — clássicos dos anos 80 ao vivo! 📻✨ ${shareUrl}`;
+    whatsappShareBtn.href = `https://wa.me/?text=${encodeURIComponent(text)}`;
+    shareModal.classList.remove("hidden");
+  }
+
+  function closeShareModal() {
+    shareModal.classList.add("hidden");
+  }
+
+  async function copyShareLink() {
+    const shareUrl = getShareUrl();
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast("Link copiado! Agora é só enviar para seus amigos.");
+    } catch {
+      shareLinkInput.select();
+      document.execCommand("copy");
+      showToast("Link copiado!");
+    }
+  }
+
+  openShareBtn.addEventListener("click", openShareModal);
+  closeShareModalBtn.addEventListener("click", closeShareModal);
+  shareModal.addEventListener("click", (e) => {
+    if (e.target === shareModal) closeShareModal();
+  });
+  copyShareLinkBtn.addEventListener("click", copyShareLink);
+
+  // --- Admin Panel Modal ---
+  const adminModal = document.getElementById("admin-modal");
+  const closeAdminModalBtn = document.getElementById("close-admin-modal");
+  const adminStatStations = document.getElementById("admin-stat-stations");
+  const adminStatUsers = document.getElementById("admin-stat-users");
+  const adminStatMessages = document.getElementById("admin-stat-messages");
+  const adminTabButtons = Array.from(document.querySelectorAll(".admin-tab"));
+  const adminPanes = {
+    stations: document.getElementById("admin-pane-stations"),
+    users: document.getElementById("admin-pane-users"),
+    messages: document.getElementById("admin-pane-messages"),
+  };
+  const adminStationForm = document.getElementById("admin-station-form");
+  const adminStFreq = document.getElementById("admin-st-freq");
+  const adminStName = document.getElementById("admin-st-name");
+  const adminStGenre = document.getElementById("admin-st-genre");
+  const adminStOrigin = document.getElementById("admin-st-origin");
+  const adminStTagline = document.getElementById("admin-st-tagline");
+  const adminStUrl = document.getElementById("admin-st-url");
+  const adminStationError = document.getElementById("admin-station-error");
+  const adminStationsList = document.getElementById("admin-stations-list");
+  const adminUsersList = document.getElementById("admin-users-list");
+  const adminMessagesList = document.getElementById("admin-messages-list");
+
+  function setAdminTab(tabName) {
+    for (const btn of adminTabButtons) {
+      const isActive = btn.dataset.tab === tabName;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", String(isActive));
+    }
+    for (const [key, pane] of Object.entries(adminPanes)) {
+      pane.classList.toggle("hidden", key !== tabName);
+    }
+  }
+
+  function closeAdminModal() {
+    adminModal.classList.add("hidden");
+  }
+
+  function openAdminModal() {
+    if (!state.user || !state.user.isAdmin) return;
+    adminStationError.classList.add("hidden");
+    setAdminTab("stations");
+    adminModal.classList.remove("hidden");
+    refreshAdminOverview();
+  }
+
+  async function refreshAdminOverview() {
+    try {
+      const data = await apiFetch("/api/admin/overview");
+      adminStatStations.textContent = String(data.stats?.totalActiveStations ?? 0);
+      adminStatUsers.textContent = String(data.stats?.totalUsers ?? 0);
+      adminStatMessages.textContent = String(data.stats?.totalMessages ?? 0);
+      renderAdminStations(data.globalStations || [], data.curatedStations || []);
+      renderAdminUsers(data.users || []);
+      renderAdminMessages(data.messages || []);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderAdminStations(globalStations, curatedStations) {
+    adminStationsList.innerHTML = "";
+
+    for (const st of globalStations) {
+      const row = document.createElement("div");
+      row.className = "admin-row";
+
+      const info = document.createElement("div");
+      info.className = "admin-row-info";
+
+      const title = document.createElement("div");
+      title.className = "admin-row-title";
+      title.textContent = `${st.frequency} • ${st.name}`;
+
+      const badge = document.createElement("span");
+      badge.className = "admin-badge";
+      badge.textContent = "Oficial";
+      title.append(badge);
+
+      const sub = document.createElement("div");
+      sub.className = "admin-row-sub";
+      sub.textContent = `${st.genre} • ${st.origin}`;
+
+      info.append(title, sub);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-sm btn-danger-ghost";
+      delBtn.textContent = "Remover";
+      delBtn.addEventListener("click", async () => {
+        try {
+          await apiFetch(`/api/admin/stations/${encodeURIComponent(st.id)}`, { method: "DELETE" });
+          showToast(`Estação "${st.name}" removida para todos.`);
+          await Promise.all([loadStations(), refreshAdminOverview()]);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      row.append(info, delBtn);
+      adminStationsList.append(row);
+    }
+
+    for (const st of curatedStations) {
+      const row = document.createElement("div");
+      row.className = `admin-row${st.hidden ? " is-hidden" : ""}`;
+
+      const info = document.createElement("div");
+      info.className = "admin-row-info";
+
+      const title = document.createElement("div");
+      title.className = "admin-row-title";
+      title.textContent = `${st.frequency} • ${st.name}`;
+
+      const sub = document.createElement("div");
+      sub.className = "admin-row-sub";
+      sub.textContent = st.hidden
+        ? "Oculta para os ouvintes"
+        : `${st.genre} • ${st.origin} (padrão)`;
+
+      info.append(title, sub);
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "btn btn-sm btn-secondary";
+      toggleBtn.textContent = st.hidden ? "Mostrar" : "Ocultar";
+      toggleBtn.addEventListener("click", async () => {
+        try {
+          const res = await apiFetch("/api/admin/stations/toggle-curated", {
+            method: "POST",
+            body: JSON.stringify({ stationId: st.id }),
+          });
+          showToast(res.hidden ? `"${st.name}" ocultada.` : `"${st.name}" reativada.`);
+          await Promise.all([loadStations(), refreshAdminOverview()]);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      row.append(info, toggleBtn);
+      adminStationsList.append(row);
+    }
+  }
+
+  function renderAdminUsers(users) {
+    adminUsersList.innerHTML = "";
+    if (users.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "Nenhum ouvinte cadastrado ainda.";
+      adminUsersList.append(empty);
+      return;
+    }
+
+    for (const u of users) {
+      const row = document.createElement("div");
+      row.className = "admin-row";
+
+      const info = document.createElement("div");
+      info.className = "admin-row-info";
+
+      const title = document.createElement("div");
+      title.className = "admin-row-title";
+      title.textContent = u.name;
+
+      if (u.isAdmin) {
+        const badge = document.createElement("span");
+        badge.className = "admin-badge";
+        badge.textContent = "Admin";
+        title.append(badge);
+      }
+
+      const sub = document.createElement("div");
+      sub.className = "admin-row-sub";
+      const dateStr = new Date(u.createdAt).toLocaleDateString("pt-BR");
+      sub.textContent = `${u.email} • Cadastrado em ${dateStr}`;
+
+      info.append(title, sub);
+      row.append(info);
+
+      if (!u.isAdmin) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-sm btn-danger-ghost";
+        delBtn.textContent = "Remover";
+        delBtn.addEventListener("click", async () => {
+          if (!confirm(`Remover a conta de ${u.name} (${u.email})?`)) return;
+          try {
+            await apiFetch(`/api/admin/users/${encodeURIComponent(u.id)}`, { method: "DELETE" });
+            showToast(`Conta de ${u.name} removida.`);
+            await Promise.all([loadMessages(), refreshAdminOverview()]);
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+        row.append(delBtn);
+      }
+
+      adminUsersList.append(row);
+    }
+  }
+
+  function renderAdminMessages(messages) {
+    adminMessagesList.innerHTML = "";
+    if (messages.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "Nenhum recado no mural.";
+      adminMessagesList.append(empty);
+      return;
+    }
+
+    for (const m of messages) {
+      const row = document.createElement("div");
+      row.className = "admin-row";
+
+      const info = document.createElement("div");
+      info.className = "admin-row-info";
+
+      const title = document.createElement("div");
+      title.className = "admin-row-title";
+      title.textContent = `${m.userName} • ${formatTimeAgo(m.createdAt)}`;
+
+      const sub = document.createElement("div");
+      sub.className = "admin-row-sub";
+      sub.textContent = m.content;
+
+      info.append(title, sub);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-sm btn-danger-ghost";
+      delBtn.textContent = "Apagar";
+      delBtn.addEventListener("click", async () => {
+        try {
+          await apiFetch(`/api/admin/messages/${encodeURIComponent(m.id)}`, { method: "DELETE" });
+          showToast("Recado apagado.");
+          await Promise.all([loadMessages(), refreshAdminOverview()]);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      row.append(info, delBtn);
+      adminMessagesList.append(row);
+    }
+  }
+
+  closeAdminModalBtn.addEventListener("click", closeAdminModal);
+  adminModal.addEventListener("click", (e) => {
+    if (e.target === adminModal) closeAdminModal();
+  });
+  for (const btn of adminTabButtons) {
+    btn.addEventListener("click", () => setAdminTab(btn.dataset.tab));
+  }
+
+  adminStationForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    adminStationError.classList.add("hidden");
+    try {
+      const res = await apiFetch("/api/admin/stations", {
+        method: "POST",
+        body: JSON.stringify({
+          frequency: adminStFreq.value.trim() || "WEB FM",
+          name: adminStName.value.trim(),
+          genre: adminStGenre.value.trim() || "Anos 80",
+          origin: adminStOrigin.value.trim() || "Brasil",
+          tagline: adminStTagline.value.trim() || "Estação oficial escolhida pelo administrador",
+          streamUrl: adminStUrl.value.trim(),
+        }),
+      });
+      adminStationForm.reset();
+      showToast(`Estação "${res.station.name}" publicada para todos!`);
+      await Promise.all([loadStations(), refreshAdminOverview()]);
+    } catch (err) {
+      adminStationError.textContent = err.message;
+      adminStationError.classList.remove("hidden");
+    }
+  });
+
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeAuthModal();
       closeCustomStationModal();
+      closeShareModal();
+      closeAdminModal();
     }
   });
 
