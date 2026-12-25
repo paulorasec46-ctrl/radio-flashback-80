@@ -23,8 +23,8 @@
           <span class="brand-mark-dial"></span>
         </div>
         <div class="brand-copy">
-          <h1>Rádio Flashback 80</h1>
-          <p class="brand-sub">Sintonizador Web FM • Clássicos de 1980–1989</p>
+          <h1 id="brand-title">Rádio Flashback 80</h1>
+          <p class="brand-sub" id="brand-subtitle">Sintonizador Web FM • Clássicos de 1980–1989</p>
         </div>
       </div>
 
@@ -420,6 +420,58 @@
             </div>
           </div>
 
+          <!-- Cartucheira de Vinhetas -->
+          <div class="studio-jingles-box">
+            <div class="studio-library-header">
+              <div>
+                <h3 class="admin-section-title" style="margin-bottom:2px">Cartucheira de Vinhetas</h3>
+                <p class="admin-row-sub">Grave no microfone ou envie MP3/WAV e jogue ao vivo por cima da música com 1 toque.</p>
+              </div>
+              <div class="jingle-top-actions">
+                <button type="button" class="btn btn-sm btn-secondary" id="jingle-rec-btn">Gravar vinheta</button>
+                <label class="btn btn-sm btn-primary upload-label-btn" for="jingle-upload-input">+ Enviar MP3/WAV</label>
+                <input type="file" id="jingle-upload-input" accept="audio/*,.mp3,.wav,.m4a,.ogg" multiple class="sr-only" />
+              </div>
+            </div>
+
+            <!-- Live Mic Jingle Recorder Drawer -->
+            <div class="jingle-recorder-panel hidden" id="jingle-recorder-panel">
+              <div class="jingle-rec-status-row">
+                <span class="jingle-rec-timer" id="jingle-rec-timer">00:00</span>
+                <div class="mic-meter-track" style="flex:1">
+                  <div class="mic-meter-fill" id="jingle-rec-meter"></div>
+                </div>
+                <button type="button" class="btn btn-sm btn-danger-ghost" id="jingle-rec-stop-btn">Parar gravação</button>
+              </div>
+            </div>
+
+            <!-- Recorded Jingle Preview & Save -->
+            <div class="jingle-preview-panel hidden" id="jingle-preview-panel">
+              <div class="field">
+                <label for="jingle-rec-name">Nome da vinheta gravada</label>
+                <input type="text" id="jingle-rec-name" placeholder="Ex: Chamada Rádio Paulo 80" maxlength="60" />
+              </div>
+              <audio id="jingle-preview-audio" controls style="width:100%;height:36px"></audio>
+              <div class="jingle-preview-actions">
+                <button type="button" class="btn btn-sm btn-primary" id="jingle-rec-save-btn">Salvar na cartucheira</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="jingle-rec-discard-btn">Descartar</button>
+              </div>
+            </div>
+
+            <div class="jingle-autodj-row">
+              <label for="studio-jingle-interval">Tocar vinheta automática no AutoDJ:</label>
+              <select id="studio-jingle-interval" class="sleep-select">
+                <option value="0">Desligado (só manual)</option>
+                <option value="2">A cada 2 músicas</option>
+                <option value="3">A cada 3 músicas</option>
+                <option value="4">A cada 4 músicas</option>
+                <option value="5">A cada 5 músicas</option>
+              </select>
+            </div>
+
+            <div class="jingles-grid" id="studio-jingles-list"></div>
+          </div>
+
           <div class="studio-library">
             <div class="studio-library-header">
               <div>
@@ -443,14 +495,24 @@
           </div>
 
           <form id="studio-config-form" class="admin-add-form" style="margin-top:16px">
-            <h3 class="admin-section-title">Configurações da Minha Rádio</h3>
+            <h3 class="admin-section-title">Nome e Configurações da Rádio</h3>
+            <div class="field-row-even">
+              <div class="field">
+                <label for="studio-cfg-app-name">Nome principal do site / app</label>
+                <input type="text" id="studio-cfg-app-name" placeholder="Ex: Rádio Paulo 80" required minlength="2" maxlength="48" />
+              </div>
+              <div class="field">
+                <label for="studio-cfg-app-sub">Subtítulo no topo</label>
+                <input type="text" id="studio-cfg-app-sub" placeholder="Sintonizador Web FM • Clássicos de 1980–1989" maxlength="80" />
+              </div>
+            </div>
             <div class="field-row">
               <div class="field">
                 <label for="studio-cfg-freq">Frequência</label>
                 <input type="text" id="studio-cfg-freq" placeholder="89.9 FM" maxlength="12" />
               </div>
               <div class="field">
-                <label for="studio-cfg-name">Nome da sua rádio</label>
+                <label for="studio-cfg-name">Nome da sua estação ao vivo</label>
                 <input type="text" id="studio-cfg-name" placeholder="Rádio Paulo 80 (Ao Vivo)" required minlength="2" maxlength="48" />
               </div>
             </div>
@@ -460,11 +522,11 @@
                 <input type="text" id="studio-cfg-host" placeholder="Paulo" maxlength="32" />
               </div>
               <div class="field">
-                <label for="studio-cfg-tagline">Slogan da rádio</label>
+                <label for="studio-cfg-tagline">Slogan da estação</label>
                 <input type="text" id="studio-cfg-tagline" placeholder="Programação própria e locução ao vivo" maxlength="90" />
               </div>
             </div>
-            <button type="submit" class="btn btn-secondary">Salvar configurações da rádio</button>
+            <button type="submit" class="btn btn-primary">Salvar nome e configurações</button>
           </form>
         </div>
 

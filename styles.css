@@ -1564,6 +1564,134 @@ body {
   flex-shrink: 0;
 }
 
+/* Cartucheira de Vinhetas */
+.live-voice-banner.is-jingle {
+  background: var(--amber-soft);
+  border-color: var(--border-strong);
+  color: #fde4b6;
+}
+
+.live-voice-banner.is-jingle .live-voice-dot {
+  background: var(--amber);
+  box-shadow: 0 0 10px rgba(242, 169, 59, 0.9);
+}
+
+.studio-jingles-box {
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.jingle-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.jingle-recorder-panel {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--coral-soft);
+  border: 1px solid rgba(229, 107, 91, 0.4);
+}
+
+.jingle-rec-status-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.jingle-rec-timer {
+  font-family: var(--font-mono);
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: #ffd4ce;
+  min-width: 52px;
+}
+
+.jingle-preview-panel {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(242, 169, 59, 0.08);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.jingle-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.jingle-autodj-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+}
+
+.jingles-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.jingle-pad {
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-chassis-elevated);
+  border: 1px solid var(--border-medium);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.jingle-pad-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.jingle-pad-name {
+  font-weight: 600;
+  font-size: 0.86rem;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.jingle-pad-dur {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.jingle-pad-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.jingle-pad-actions .btn-fire {
+  flex: 1;
+}
+
 /* Responsive */
 @media (max-width: 740px) {
   .app-shell {
@@ -1593,7 +1721,8 @@ body {
     justify-content: center;
   }
 
-  .stations-grid {
+  .stations-grid,
+  .jingles-grid {
     grid-template-columns: 1fr;
   }
 
