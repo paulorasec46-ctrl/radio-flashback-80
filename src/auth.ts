@@ -8,6 +8,12 @@ export interface AuthenticatedUser {
   email: string;
   lastStationId: string | null;
   createdAt: string;
+  isAdmin: boolean;
+}
+
+export function isAdminEmail(email: string, adminEmail?: string): boolean {
+  const configured = (adminEmail ?? "paulorasec46@gmail.com").trim().toLowerCase();
+  return email.trim().toLowerCase() === configured;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -145,6 +151,7 @@ export async function createSession(
 export async function getSessionUser(
   request: Request,
   db: D1Database,
+  adminEmail?: string,
 ): Promise<{ user: AuthenticatedUser; tokenHash: string } | null> {
   const token = parseCookie(request.headers.get("Cookie"), SESSION_COOKIE_NAME);
   if (!token) return null;
@@ -179,6 +186,7 @@ export async function getSessionUser(
       email: row.email,
       lastStationId: row.last_station_id,
       createdAt: row.created_at,
+      isAdmin: isAdminEmail(row.email, adminEmail),
     },
   };
 }

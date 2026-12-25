@@ -25,10 +25,17 @@
         </div>
       </div>
 
-      <div class="account-area" id="account-area">
-        <button type="button" class="btn btn-secondary" id="open-auth-btn">
-          Entrar / Criar conta
+      <div class="topbar-right">
+        <button type="button" class="btn btn-ghost" id="open-share-btn" title="Compartilhar link da rádio">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          <span>Compartilhar</span>
         </button>
+
+        <div class="account-area" id="account-area">
+          <button type="button" class="btn btn-secondary" id="open-auth-btn">
+            Entrar / Criar conta
+          </button>
+        </div>
       </div>
     </header>
 
@@ -287,6 +294,121 @@
 
         <button type="submit" class="btn btn-primary btn-full" id="custom-submit-btn">Salvar estação</button>
       </form>
+    </div>
+  </div>
+
+  <!-- Share Modal -->
+  <div class="modal-backdrop hidden" id="share-modal" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="share-modal-title">Compartilhar a rádio</h2>
+        <button type="button" class="icon-btn icon-btn-subtle" id="close-share-modal" aria-label="Fechar janela">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <p class="modal-intro">
+        Envie este link para amigos e familiares ouvirem as estações dos anos 80 e criarem a própria conta.
+      </p>
+
+      <div class="share-link-box">
+        <input type="text" id="share-link-input" readonly aria-label="Link da rádio" />
+        <button type="button" class="btn btn-secondary" id="copy-share-link-btn">Copiar</button>
+      </div>
+
+      <div class="share-actions">
+        <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp btn-full" id="whatsapp-share-btn">
+          Enviar no WhatsApp
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin Panel Modal -->
+  <div class="modal-backdrop hidden" id="admin-modal" role="dialog" aria-modal="true" aria-labelledby="admin-modal-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="admin-modal-title">Painel do Administrador</h2>
+          <p class="admin-subtitle">Gerencie estações para todos os ouvintes, contas e recados do mural.</p>
+        </div>
+        <button type="button" class="icon-btn icon-btn-subtle" id="close-admin-modal" aria-label="Fechar painel">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="admin-stats" id="admin-stats">
+        <div class="admin-stat">
+          <span class="admin-stat-value" id="admin-stat-stations">0</span>
+          <span class="admin-stat-label">Estações ativas</span>
+        </div>
+        <div class="admin-stat">
+          <span class="admin-stat-value" id="admin-stat-users">0</span>
+          <span class="admin-stat-label">Ouvintes</span>
+        </div>
+        <div class="admin-stat">
+          <span class="admin-stat-value" id="admin-stat-messages">0</span>
+          <span class="admin-stat-label">Recados</span>
+        </div>
+      </div>
+
+      <div class="admin-tabs" role="tablist">
+        <button type="button" class="admin-tab active" data-tab="stations" id="admin-tab-stations" role="tab" aria-selected="true">Estações oficiais</button>
+        <button type="button" class="admin-tab" data-tab="users" id="admin-tab-users" role="tab" aria-selected="false">Ouvintes</button>
+        <button type="button" class="admin-tab" data-tab="messages" id="admin-tab-messages" role="tab" aria-selected="false">Mural</button>
+      </div>
+
+      <div class="admin-panel-body">
+        <!-- Tab: Stations -->
+        <div class="admin-tab-pane" id="admin-pane-stations">
+          <form id="admin-station-form" class="admin-add-form">
+            <h3 class="admin-section-title">Adicionar estação para todos os ouvintes</h3>
+            <div class="field-row">
+              <div class="field">
+                <label for="admin-st-freq">Frequência</label>
+                <input type="text" id="admin-st-freq" placeholder="Ex: 99.1 FM" maxlength="12" />
+              </div>
+              <div class="field">
+                <label for="admin-st-name">Nome da rádio</label>
+                <input type="text" id="admin-st-name" placeholder="Ex: Flashback 80 Brasil" required minlength="2" maxlength="48" />
+              </div>
+            </div>
+            <div class="field-row-even">
+              <div class="field">
+                <label for="admin-st-genre">Estilo</label>
+                <input type="text" id="admin-st-genre" placeholder="Ex: Pop & Flashback" maxlength="32" />
+              </div>
+              <div class="field">
+                <label for="admin-st-origin">País / Origem</label>
+                <input type="text" id="admin-st-origin" placeholder="Ex: Brasil" maxlength="24" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="admin-st-tagline">Descrição curta</label>
+              <input type="text" id="admin-st-tagline" placeholder="Grandes sucessos dos anos 80 ao vivo" maxlength="90" />
+            </div>
+            <div class="field">
+              <label for="admin-st-url">Link do streaming (HTTPS)</label>
+              <input type="url" id="admin-st-url" placeholder="https://servidor.exemplo.com/stream.mp3" required />
+            </div>
+            <p class="form-error hidden" id="admin-station-error" role="alert"></p>
+            <button type="submit" class="btn btn-primary" id="admin-station-submit">Publicar para todos</button>
+          </form>
+
+          <h3 class="admin-section-title">Estações cadastradas</h3>
+          <div class="admin-list" id="admin-stations-list"></div>
+        </div>
+
+        <!-- Tab: Users -->
+        <div class="admin-tab-pane hidden" id="admin-pane-users">
+          <div class="admin-list" id="admin-users-list"></div>
+        </div>
+
+        <!-- Tab: Messages -->
+        <div class="admin-tab-pane hidden" id="admin-pane-messages">
+          <div class="admin-list" id="admin-messages-list"></div>
+        </div>
+      </div>
     </div>
   </div>
 
