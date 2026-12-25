@@ -25,7 +25,7 @@
     {
       "binding": "DB",
       "database_name": "radio-flashback-80-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "e15b745a-c9e1-4543-ace3-43d98e201630",
       "migrations_dir": "migrations"
     }
   ]
