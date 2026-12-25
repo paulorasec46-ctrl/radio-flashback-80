@@ -848,6 +848,16 @@
     }
   }
 
+  function notifyAndroidPlayback(playing, stationName) {
+    try {
+      if (window.AndroidBridge && typeof window.AndroidBridge.onPlaybackStateChanged === "function") {
+        window.AndroidBridge.onPlaybackStateChanged(Boolean(playing), String(stationName || ""));
+      }
+    } catch {
+      // ignore bridge errors outside Android app
+    }
+  }
+
   function stopPlayback(statusLabel = "EM PAUSA") {
     audio.pause();
     audio.removeAttribute("src");
@@ -856,7 +866,10 @@
     state.isLoading = false;
     setSignalState("idle", statusLabel);
     updatePlayButtonUI();
+    notifyAndroidPlayback(false, "");
   }
+
+  window.__rf80StopFromNative = () => stopPlayback("PAUSADO");
 
   function selectStation(stationId, autoPlay) {
     const exists = state.stations.some((s) => s.id === stationId);
@@ -1152,6 +1165,8 @@
     showPlayerFeedback("");
     setSignalState("playing", "AO VIVO • ESTÉREO");
     updatePlayButtonUI();
+    const playingStation = getCurrentStation();
+    notifyAndroidPlayback(true, playingStation ? playingStation.name : "Rádio Flashback 80");
   });
 
   audio.addEventListener("waiting", () => {
@@ -1168,6 +1183,7 @@
     state.isPlaying = false;
     setSignalState("error", "SINAL INDISPONÍVEL");
     updatePlayButtonUI();
+    notifyAndroidPlayback(false, "");
     showPlayerFeedback(
       "Esta estação parece estar temporariamente fora do ar. Escolha outra frequência abaixo.",
     );
@@ -1258,6 +1274,10 @@
   const shareLinkInput = document.getElementById("share-link-input");
   const copyShareLinkBtn = document.getElementById("copy-share-link-btn");
   const whatsappShareBtn = document.getElementById("whatsapp-share-btn");
+  const downloadApkBtn = document.getElementById("download-apk-btn");
+  if (downloadApkBtn && window.AndroidBridge) {
+    downloadApkBtn.classList.add("hidden");
+  }
 
   function getShareUrl() {
     return `${window.location.origin}${window.location.pathname}`;
