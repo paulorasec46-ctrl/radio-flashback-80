@@ -84,7 +84,351 @@
     }, 3000);
   }
 
+  const FALLBACK_STATIONS = [
+    {
+      id: "antena1-br",
+      name: "Antena 1 Flashback",
+      frequency: "94.7 FM",
+      genre: "Clássicos & Internacional",
+      tagline: "Sucessos internacionais e nostalgia suave direto do Brasil",
+      streamUrl: "https://antenaone.crossradio.com.br/stream/1;",
+      origin: "Brasil",
+    },
+    {
+      id: "80s80s-hits",
+      name: "80s80s Hits",
+      frequency: "88.5 FM",
+      genre: "Pop & Clássicos 80",
+      tagline: "Os maiores sucessos que marcaram a década de 1980",
+      streamUrl: "https://streams.80s80s.de/web/mp3-192/streams.80s80s.de/",
+      origin: "Alemanha",
+    },
+    {
+      id: "80s80s-love",
+      name: "80s80s Love",
+      frequency: "91.3 FM",
+      genre: "Românticas & Baladas",
+      tagline: "Baladas lentas e trilhas apaixonantes para relaxar",
+      streamUrl: "https://streams.80s80s.de/love/mp3-192/streams.80s80s.de/",
+      origin: "Alemanha",
+    },
+    {
+      id: "181-lite80s",
+      name: "Lite 80s Suave",
+      frequency: "96.9 FM",
+      genre: "Soft Pop & Tranquila",
+      tagline: "Som calmo e aconchegante dos anos 80 sem pressa",
+      streamUrl: "https://listen.181fm.com/181-lite80s_128k.mp3",
+      origin: "EUA",
+    },
+    {
+      id: "80s80s-rock",
+      name: "80s80s Classic Rock",
+      frequency: "101.7 FM",
+      genre: "Rock Anos 80",
+      tagline: "Guitarras clássicas, arena rock e hinos inesquecíveis",
+      streamUrl: "https://streams.80s80s.de/rock/mp3-192/streams.80s80s.de/",
+      origin: "Alemanha",
+    },
+    {
+      id: "80s80s-wave",
+      name: "80s80s New Wave",
+      frequency: "104.3 FM",
+      genre: "New Wave & Synthpop",
+      tagline: "Sintetizadores analógicos, pós-punk e eletropop vintage",
+      streamUrl: "https://streams.80s80s.de/wave/mp3-192/streams.80s80s.de/",
+      origin: "Alemanha",
+    },
+    {
+      id: "80s80s-italo",
+      name: "80s80s Italo Disco",
+      frequency: "106.1 FM",
+      genre: "Disco & Pista 80",
+      tagline: "Batidas retrô dançantes das discotecas europeias",
+      streamUrl: "https://streams.80s80s.de/italodisco/mp3-192/streams.80s80s.de/",
+      origin: "Alemanha",
+    },
+    {
+      id: "181-awesome80s",
+      name: "Awesome 80s FM",
+      frequency: "107.9 FM",
+      genre: "Flashback Total",
+      tagline: "Seleção contínua de pop, rock e clássicos das rádios FM",
+      streamUrl: "https://listen.181fm.com/181-awesome80s_128k.mp3",
+      origin: "EUA",
+    },
+  ];
+
+  const LOCAL_STORE_KEY = "rf80_standalone_store_v1";
+  let useLocalBackend = false;
+
+  function readLocalStore() {
+    try {
+      const raw = localStorage.getItem(LOCAL_STORE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          users: Array.isArray(parsed.users) ? parsed.users : [],
+          currentUserId: parsed.currentUserId || null,
+          favoritesByUser: parsed.favoritesByUser || {},
+          customByUser: parsed.customByUser || {},
+          messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+        };
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+    return {
+      users: [],
+      currentUserId: null,
+      favoritesByUser: {},
+      customByUser: {},
+      messages: [],
+    };
+  }
+
+  function writeLocalStore(store) {
+    localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(store));
+  }
+
+  async function hashLocalPassword(password, salt) {
+    const data = new TextEncoder().encode(`${salt}:${password}`);
+    const digest = await crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+
+  function makeLocalId() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    return `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
+
+  async function localApiFetch(path, options = {}) {
+    const method = (options.method || "GET").toUpperCase();
+    const body = options.body ? JSON.parse(options.body) : {};
+    const store = readLocalStore();
+    const currentUser = store.users.find((u) => u.id === store.currentUserId) || null;
+
+    if (path === "/api/auth/me" && method === "GET") {
+      return {
+        user: currentUser
+          ? {
+              id: currentUser.id,
+              name: currentUser.name,
+              email: currentUser.email,
+              lastStationId: currentUser.lastStationId || null,
+              createdAt: currentUser.createdAt,
+            }
+          : null,
+      };
+    }
+
+    if (path === "/api/auth/register" && method === "POST") {
+      const name = (body.name || "").trim();
+      const email = (body.email || "").trim().toLowerCase();
+      const password = body.password || "";
+
+      if (name.length < 2 || name.length > 40) {
+        throw new Error("Informe seu nome (entre 2 e 40 caracteres).");
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw new Error("Informe um e-mail válido.");
+      }
+      if (password.length < 6) {
+        throw new Error("A senha precisa ter pelo menos 6 caracteres.");
+      }
+      if (store.users.some((u) => u.email === email)) {
+        throw new Error("Já existe uma conta cadastrada com este e-mail.");
+      }
+
+      const salt = makeLocalId();
+      const passwordHash = await hashLocalPassword(password, salt);
+      const user = {
+        id: makeLocalId(),
+        name,
+        email,
+        salt,
+        passwordHash,
+        lastStationId: null,
+        createdAt: new Date().toISOString(),
+      };
+      store.users.push(user);
+      store.currentUserId = user.id;
+      writeLocalStore(store);
+      return {
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          lastStationId: null,
+          createdAt: user.createdAt,
+        },
+      };
+    }
+
+    if (path === "/api/auth/login" && method === "POST") {
+      const email = (body.email || "").trim().toLowerCase();
+      const password = body.password || "";
+      const user = store.users.find((u) => u.email === email);
+      if (!user) {
+        throw new Error("E-mail ou senha incorretos.");
+      }
+      const providedHash = await hashLocalPassword(password, user.salt);
+      if (providedHash !== user.passwordHash) {
+        throw new Error("E-mail ou senha incorretos.");
+      }
+      store.currentUserId = user.id;
+      writeLocalStore(store);
+      return {
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          lastStationId: user.lastStationId || null,
+          createdAt: user.createdAt,
+        },
+      };
+    }
+
+    if (path === "/api/auth/logout" && method === "POST") {
+      store.currentUserId = null;
+      writeLocalStore(store);
+      return { ok: true };
+    }
+
+    if (path === "/api/stations" && method === "GET") {
+      const favorites = currentUser ? store.favoritesByUser[currentUser.id] || [] : [];
+      const customStations = currentUser ? store.customByUser[currentUser.id] || [] : [];
+      return {
+        stations: [...FALLBACK_STATIONS, ...customStations],
+        favorites,
+        lastStationId: currentUser ? currentUser.lastStationId || null : null,
+      };
+    }
+
+    if (path === "/api/me/last-station" && method === "PUT") {
+      if (!currentUser) throw new Error("Faça login para salvar sua estação.");
+      currentUser.lastStationId = body.stationId || null;
+      writeLocalStore(store);
+      return { ok: true, lastStationId: currentUser.lastStationId };
+    }
+
+    if (path === "/api/favorites/toggle" && method === "POST") {
+      if (!currentUser) throw new Error("Entre na sua conta para salvar favoritas.");
+      const stationId = (body.stationId || "").trim();
+      const list = new Set(store.favoritesByUser[currentUser.id] || []);
+      let favorited = false;
+      if (list.has(stationId)) {
+        list.delete(stationId);
+      } else {
+        list.add(stationId);
+        favorited = true;
+      }
+      store.favoritesByUser[currentUser.id] = Array.from(list);
+      writeLocalStore(store);
+      return { favorited, favorites: store.favoritesByUser[currentUser.id] };
+    }
+
+    if (path === "/api/stations/custom" && method === "POST") {
+      if (!currentUser) throw new Error("Entre na sua conta para adicionar uma estação.");
+      const name = (body.name || "").trim();
+      const streamUrl = (body.streamUrl || "").trim();
+      if (name.length < 2 || name.length > 48) {
+        throw new Error("O nome da rádio precisa ter entre 2 e 48 caracteres.");
+      }
+      if (!/^https?:\/\//i.test(streamUrl)) {
+        throw new Error("Informe um link de streaming válido começando com https:// ou http://.");
+      }
+      const station = {
+        id: `custom-${makeLocalId()}`,
+        name,
+        tagline: (body.tagline || "Estação adicionada pelo ouvinte").trim().slice(0, 90),
+        frequency: (body.frequency || "WEB FM").trim().slice(0, 12) || "WEB FM",
+        genre: "Minha Estação",
+        streamUrl,
+        origin: "Personalizada",
+        isCustom: true,
+      };
+      const existing = store.customByUser[currentUser.id] || [];
+      store.customByUser[currentUser.id] = [station, ...existing];
+      writeLocalStore(store);
+      return { station };
+    }
+
+    if (path.startsWith("/api/stations/custom/") && method === "DELETE") {
+      if (!currentUser) throw new Error("Não autenticado.");
+      const stationId = decodeURIComponent(path.slice("/api/stations/custom/".length));
+      store.customByUser[currentUser.id] = (store.customByUser[currentUser.id] || []).filter(
+        (s) => s.id !== stationId,
+      );
+      store.favoritesByUser[currentUser.id] = (store.favoritesByUser[currentUser.id] || []).filter(
+        (id) => id !== stationId,
+      );
+      writeLocalStore(store);
+      return { ok: true };
+    }
+
+    if (path === "/api/messages" && method === "GET") {
+      return {
+        messages: store.messages.slice(0, 25),
+        listenersCount: store.users.length,
+      };
+    }
+
+    if (path === "/api/messages" && method === "POST") {
+      if (!currentUser) throw new Error("Entre na sua conta para deixar um recado no mural.");
+      const content = (body.content || "").trim();
+      if (content.length < 2 || content.length > 220) {
+        throw new Error("O recado precisa ter entre 2 e 220 caracteres.");
+      }
+      const message = {
+        id: makeLocalId(),
+        userId: currentUser.id,
+        userName: currentUser.name,
+        stationName: (body.stationName || "").trim().slice(0, 48),
+        content,
+        createdAt: new Date().toISOString(),
+      };
+      store.messages.unshift(message);
+      writeLocalStore(store);
+      return { message };
+    }
+
+    if (path.startsWith("/api/messages/") && method === "DELETE") {
+      if (!currentUser) throw new Error("Não autenticado.");
+      const messageId = decodeURIComponent(path.slice("/api/messages/".length));
+      store.messages = store.messages.filter(
+        (m) => !(m.id === messageId && m.userId === currentUser.id),
+      );
+      writeLocalStore(store);
+      return { ok: true };
+    }
+
+    throw new Error("Rota não encontrada.");
+  }
+
+  async function detectBackend() {
+    try {
+      const response = await fetch("/api/health", { credentials: "same-origin" });
+      if (response.ok) {
+        const data = await response.json().catch(() => null);
+        if (data && data.ok === true) {
+          useLocalBackend = false;
+          return;
+        }
+      }
+    } catch {
+      // fall back to local standalone mode
+    }
+    useLocalBackend = true;
+  }
+
   async function apiFetch(path, options = {}) {
+    if (useLocalBackend) {
+      return localApiFetch(path, options);
+    }
+
     const response = await fetch(path, {
       credentials: "same-origin",
       headers: {
@@ -827,6 +1171,8 @@
       volumeSlider.value = savedVol;
       state.volume = Number(savedVol) / 100;
     }
+
+    await detectBackend();
 
     try {
       const me = await apiFetch("/api/auth/me");
