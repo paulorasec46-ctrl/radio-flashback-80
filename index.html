@@ -80,6 +80,7 @@
               <p class="station-tagline" id="current-station-tagline">
                 Sucessos internacionais e nostalgia suave direto do Brasil
               </p>
+              <div class="studio-now-playing hidden" id="studio-now-playing"></div>
             </div>
 
             <div class="vu-meter" id="vu-meter" aria-hidden="true">
@@ -94,6 +95,11 @@
               <span class="vu-bar"></span>
               <span class="vu-bar"></span>
             </div>
+          </div>
+
+          <div class="live-voice-banner hidden" id="live-voice-banner" role="status">
+            <span class="live-voice-dot" aria-hidden="true"></span>
+            <span id="live-voice-text">AO VIVO NO MICROFONE — Locutor falando agora</span>
           </div>
         </div>
 
@@ -363,15 +369,107 @@
         </div>
       </div>
 
-      <div class="admin-tabs" role="tablist">
-        <button type="button" class="admin-tab active" data-tab="stations" id="admin-tab-stations" role="tab" aria-selected="true">Estações oficiais</button>
+      <div class="admin-tabs admin-tabs-4" role="tablist">
+        <button type="button" class="admin-tab active" data-tab="studio" id="admin-tab-studio" role="tab" aria-selected="true">Meu Estúdio</button>
+        <button type="button" class="admin-tab" data-tab="stations" id="admin-tab-stations" role="tab" aria-selected="false">Estações</button>
         <button type="button" class="admin-tab" data-tab="users" id="admin-tab-users" role="tab" aria-selected="false">Ouvintes</button>
         <button type="button" class="admin-tab" data-tab="messages" id="admin-tab-messages" role="tab" aria-selected="false">Mural</button>
       </div>
 
       <div class="admin-panel-body">
+        <!-- Tab: Meu Estúdio (Locução ao Vivo + Banco de Músicas) -->
+        <div class="admin-tab-pane" id="admin-pane-studio">
+          <div class="studio-booth">
+            <div class="studio-booth-header">
+              <div>
+                <h3 class="admin-section-title" style="margin-bottom:2px">Mesa de Locução ao Vivo</h3>
+                <p class="admin-row-sub" id="studio-booth-status">Microfone desligado • Aperte abaixo para entrar falando para quem está ouvindo sua rádio.</p>
+              </div>
+              <span class="studio-listeners-pill" id="studio-live-listeners">0 ouvindo agora</span>
+            </div>
+
+            <div class="studio-mic-row">
+              <button type="button" class="btn btn-mic" id="studio-mic-toggle-btn">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                <span id="studio-mic-label">Entrar falando no ar</span>
+              </button>
+
+              <div class="mic-meter-wrap" title="Nível do microfone">
+                <div class="mic-meter-track">
+                  <div class="mic-meter-fill" id="studio-mic-meter-fill"></div>
+                </div>
+                <span class="mic-meter-label">Voz</span>
+              </div>
+            </div>
+
+            <div class="studio-duck-row">
+              <label for="studio-duck-slider">Volume da música de fundo enquanto falo: <strong id="studio-duck-pct">18%</strong></label>
+              <input type="range" id="studio-duck-slider" min="0" max="50" value="18" />
+            </div>
+
+            <div class="studio-autodj-bar">
+              <div class="studio-autodj-info">
+                <span class="admin-badge">AutoDJ</span>
+                <span id="studio-autodj-track">Nenhuma música enviada ainda</span>
+              </div>
+              <div class="studio-autodj-btns">
+                <button type="button" class="btn btn-sm btn-secondary" id="studio-prev-btn" title="Música anterior">Anterior</button>
+                <button type="button" class="btn btn-sm btn-secondary" id="studio-playpause-btn">Pausar</button>
+                <button type="button" class="btn btn-sm btn-secondary" id="studio-next-btn" title="Próxima música">Próxima</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-library">
+            <div class="studio-library-header">
+              <div>
+                <h3 class="admin-section-title" style="margin-bottom:2px">Banco de Músicas da Minha Rádio</h3>
+                <p class="admin-row-sub" id="studio-storage-label">Envie arquivos MP3, M4A, OGG ou WAV (até 25 MB por música).</p>
+              </div>
+              <label class="btn btn-primary btn-sm upload-label-btn" for="studio-upload-input">
+                + Enviar músicas
+              </label>
+              <input type="file" id="studio-upload-input" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav" multiple class="sr-only" />
+            </div>
+
+            <div class="upload-progress-box hidden" id="studio-upload-progress">
+              <div class="upload-progress-text" id="studio-upload-progress-text">Enviando...</div>
+              <div class="upload-progress-track">
+                <div class="upload-progress-bar" id="studio-upload-progress-bar"></div>
+              </div>
+            </div>
+
+            <div class="admin-list" id="studio-tracks-list"></div>
+          </div>
+
+          <form id="studio-config-form" class="admin-add-form" style="margin-top:16px">
+            <h3 class="admin-section-title">Configurações da Minha Rádio</h3>
+            <div class="field-row">
+              <div class="field">
+                <label for="studio-cfg-freq">Frequência</label>
+                <input type="text" id="studio-cfg-freq" placeholder="89.9 FM" maxlength="12" />
+              </div>
+              <div class="field">
+                <label for="studio-cfg-name">Nome da sua rádio</label>
+                <input type="text" id="studio-cfg-name" placeholder="Rádio Paulo 80 (Ao Vivo)" required minlength="2" maxlength="48" />
+              </div>
+            </div>
+            <div class="field-row-even">
+              <div class="field">
+                <label for="studio-cfg-host">Seu nome de locutor</label>
+                <input type="text" id="studio-cfg-host" placeholder="Paulo" maxlength="32" />
+              </div>
+              <div class="field">
+                <label for="studio-cfg-tagline">Slogan da rádio</label>
+                <input type="text" id="studio-cfg-tagline" placeholder="Programação própria e locução ao vivo" maxlength="90" />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-secondary">Salvar configurações da rádio</button>
+          </form>
+        </div>
+
         <!-- Tab: Stations -->
-        <div class="admin-tab-pane" id="admin-pane-stations">
+        <div class="admin-tab-pane hidden" id="admin-pane-stations">
           <form id="admin-station-form" class="admin-add-form">
             <h3 class="admin-section-title">Adicionar estação para todos os ouvintes</h3>
             <div class="field-row">
@@ -426,6 +524,7 @@
   <!-- Subtle Toast Notification -->
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
+  <script src="./studio.js" defer></script>
   <script src="./app.js" defer></script>
 </body>
 </html>
