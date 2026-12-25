@@ -138,6 +138,30 @@ export class RadioStudioDO extends DurableObject<Env> {
     return state;
   }
 
+  async triggerJingle(
+    jingleId: string,
+    name: string,
+    audioUrl: string,
+    durationSec: number,
+    duckLevel?: number,
+  ): Promise<{ listenersCount: number }> {
+    const state = this.readState();
+    const resolvedDuck =
+      typeof duckLevel === "number" && duckLevel >= 0 && duckLevel <= 0.8
+        ? duckLevel
+        : state.duckLevel;
+    this.broadcastJson({
+      type: "jingle_play",
+      jingleId,
+      name,
+      audioUrl,
+      durationSec,
+      duckLevel: resolvedDuck,
+      triggeredAt: Date.now(),
+    });
+    return { listenersCount: state.listenersCount };
+  }
+
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket upgrade", { status: 426 });

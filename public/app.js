@@ -827,35 +827,115 @@
     playerFeedback.classList.remove("hidden");
   }
 
+  const brandTitleEl = document.getElementById("brand-title");
+  const brandSubtitleEl = document.getElementById("brand-subtitle");
   const studioNowPlayingEl = document.getElementById("studio-now-playing");
   const liveVoiceBanner = document.getElementById("live-voice-banner");
   const liveVoiceText = document.getElementById("live-voice-text");
 
+  let appBrandName = "Rádio Flashback 80";
+  function applyAppBranding(branding) {
+    if (!branding) return;
+    if (branding.appName) {
+      appBrandName = branding.appName;
+      if (brandTitleEl) brandTitleEl.textContent = branding.appName;
+      document.title = `${branding.appName} — Web Rádio`;
+    }
+    if (branding.appSubtitle && brandSubtitleEl) {
+      brandSubtitleEl.textContent = branding.appSubtitle;
+    }
+  }
+
+  const jingleAudio = new Audio();
   let studioListener = null;
   let studioIsDucked = false;
+  let jingleIsDucked = false;
   let studioDuckLevel = 0.18;
   let studioCurrentTrackId = null;
   let studioListenerCount = 0;
+  let studioJinglesCache = [];
+  let studioJingleEveryN = 0;
+  let tracksSinceLastJingle = 0;
+  let autoJingleIndex = 0;
+  let jingleRestoreTimer = null;
 
   function applyEffectiveVolume() {
     if (state.muted) {
       audio.volume = 0;
+      jingleAudio.volume = 0;
       return;
     }
-    audio.volume = studioIsDucked ? Math.max(0, Math.min(1, state.volume * studioDuckLevel)) : state.volume;
+    jingleAudio.volume = state.volume;
+    const ducked = studioIsDucked || jingleIsDucked;
+    audio.volume = ducked ? Math.max(0, Math.min(1, state.volume * studioDuckLevel)) : state.volume;
   }
+
+  function refreshLiveBannerUI(micLive, hostName, jingleName) {
+    if (micLive) {
+      liveVoiceBanner.classList.remove("is-jingle");
+      liveVoiceText.textContent = `AO VIVO NO MICROFONE — ${hostName || "Locutor"} falando agora`;
+      liveVoiceBanner.classList.remove("hidden");
+    } else if (jingleName) {
+      liveVoiceBanner.classList.add("is-jingle");
+      liveVoiceText.textContent = `VINHETA NO AR — ${jingleName}`;
+      liveVoiceBanner.classList.remove("hidden");
+    } else {
+      liveVoiceBanner.classList.remove("is-jingle");
+      liveVoiceBanner.classList.add("hidden");
+    }
+  }
+
+  let activeMicHostName = "";
+  let activeJingleName = "";
 
   function setLiveVoiceUI(isLive, hostName, duckLevel) {
     studioIsDucked = Boolean(isLive);
+    activeMicHostName = isLive ? hostName || "Locutor" : "";
     if (typeof duckLevel === "number") studioDuckLevel = duckLevel;
     applyEffectiveVolume();
+    refreshLiveBannerUI(studioIsDucked, activeMicHostName, activeJingleName);
+  }
 
-    if (isLive) {
-      liveVoiceText.textContent = `AO VIVO NO MICROFONE — ${hostName || "Locutor"} falando agora`;
-      liveVoiceBanner.classList.remove("hidden");
-    } else {
-      liveVoiceBanner.classList.add("hidden");
+  function stopJingleOverlay() {
+    clearTimeout(jingleRestoreTimer);
+    jingleAudio.pause();
+    jingleAudio.removeAttribute("src");
+    jingleIsDucked = false;
+    activeJingleName = "";
+    applyEffectiveVolume();
+    refreshLiveBannerUI(studioIsDucked, activeMicHostName, "");
+  }
+
+  function playJingleOverlay(jingleMsg, onFinished) {
+    if (!jingleMsg || !jingleMsg.audioUrl) {
+      if (onFinished) onFinished();
+      return;
     }
+    clearTimeout(jingleRestoreTimer);
+    jingleIsDucked = true;
+    activeJingleName = jingleMsg.name || "Vinheta da Rádio";
+    if (typeof jingleMsg.duckLevel === "number") studioDuckLevel = jingleMsg.duckLevel;
+    applyEffectiveVolume();
+    refreshLiveBannerUI(studioIsDucked, activeMicHostName, activeJingleName);
+
+    const finish = () => {
+      clearTimeout(jingleRestoreTimer);
+      jingleIsDucked = false;
+      activeJingleName = "";
+      applyEffectiveVolume();
+      refreshLiveBannerUI(studioIsDucked, activeMicHostName, "");
+      if (onFinished) onFinished();
+    };
+
+    jingleAudio.onended = finish;
+    jingleAudio.onerror = finish;
+    jingleAudio.src = jingleMsg.audioUrl;
+    jingleAudio.volume = state.muted ? 0 : state.volume;
+    jingleAudio.load();
+    jingleAudio.play().catch(finish);
+
+    const maxMs = Math.max(4000, Math.min(70000, Math.round((Number(jingleMsg.durationSec) || 12) * 1000 + 3000)));
+    jingleRestoreTimer = setTimeout(finish, maxMs);
   }
 
   function updateStudioNowPlayingLine(track, listenersCount) {
@@ -882,6 +962,7 @@
       studioListener.disconnect();
       studioListener = null;
     }
+    stopJingleOverlay();
     studioCurrentTrackId = null;
     setLiveVoiceUI(false, "", studioDuckLevel);
     studioNowPlayingEl.classList.add("hidden");
@@ -893,6 +974,12 @@
     if (!station || !station.isStudio) return;
 
     const data = await apiFetch("/api/studio/state");
+    if (data.config) {
+      applyAppBranding(data.config);
+      studioJingleEveryN = data.config.jingleEveryN || 0;
+    }
+    studioJinglesCache = data.jingles || [];
+
     if (data.live) {
       setLiveVoiceUI(data.live.micLive, data.live.hostName, data.live.duckLevel);
       studioListenerCount = data.live.listenersCount || 0;
@@ -951,6 +1038,7 @@
     if (station.isStudio && !useLocalBackend && window.RF80Studio) {
       try {
         disconnectStudioListener();
+        tracksSinceLastJingle = 0;
         studioListener = new window.RF80Studio.StudioListenerClient({
           onStudioState: (liveState) => {
             setLiveVoiceUI(liveState.micLive, liveState.hostName, liveState.duckLevel);
@@ -974,6 +1062,9 @@
           onDuckChange: (duckLevel) => {
             studioDuckLevel = duckLevel;
             applyEffectiveVolume();
+          },
+          onJinglePlay: (jingleMsg) => {
+            playJingleOverlay(jingleMsg);
           },
           onListenersCount: (count) => {
             studioListenerCount = count;
@@ -1043,6 +1134,20 @@
     const station = getCurrentStation();
     if (station && station.isStudio && state.isPlaying) {
       studioCurrentTrackId = null;
+      tracksSinceLastJingle++;
+      if (
+        studioJingleEveryN > 0 &&
+        studioJinglesCache.length > 0 &&
+        tracksSinceLastJingle >= studioJingleEveryN
+      ) {
+        tracksSinceLastJingle = 0;
+        const nextJingle = studioJinglesCache[autoJingleIndex % studioJinglesCache.length];
+        autoJingleIndex++;
+        playJingleOverlay(nextJingle, () => {
+          if (state.isPlaying) syncStudioPlayback().catch(() => {});
+        });
+        return;
+      }
       syncStudioPlayback().catch(() => {});
     }
   });
@@ -1313,6 +1418,9 @@
 
   async function loadStations() {
     const data = await apiFetch("/api/stations");
+    if (data.branding) {
+      applyAppBranding(data.branding);
+    }
     state.stations = data.stations || [];
     state.favorites = new Set(data.favorites || []);
 
@@ -1464,7 +1572,7 @@
   function openShareModal() {
     const shareUrl = getShareUrl();
     shareLinkInput.value = shareUrl;
-    const text = `Ouça comigo a Rádio Flashback 80 — clássicos dos anos 80 ao vivo! 📻✨ ${shareUrl}`;
+    const text = `Ouça comigo a ${appBrandName} — clássicos dos anos 80 ao vivo! 📻✨ ${shareUrl}`;
     whatsappShareBtn.href = `https://wa.me/?text=${encodeURIComponent(text)}`;
     shareModal.classList.remove("hidden");
   }
@@ -1536,13 +1644,34 @@
   const studioUploadProgressBar = document.getElementById("studio-upload-progress-bar");
   const studioTracksList = document.getElementById("studio-tracks-list");
   const studioConfigForm = document.getElementById("studio-config-form");
+  const studioCfgAppName = document.getElementById("studio-cfg-app-name");
+  const studioCfgAppSub = document.getElementById("studio-cfg-app-sub");
   const studioCfgFreq = document.getElementById("studio-cfg-freq");
   const studioCfgName = document.getElementById("studio-cfg-name");
   const studioCfgHost = document.getElementById("studio-cfg-host");
   const studioCfgTagline = document.getElementById("studio-cfg-tagline");
 
+  // Cartucheira de Vinhetas DOM
+  const jingleRecBtn = document.getElementById("jingle-rec-btn");
+  const jingleUploadInput = document.getElementById("jingle-upload-input");
+  const jingleRecorderPanel = document.getElementById("jingle-recorder-panel");
+  const jingleRecTimer = document.getElementById("jingle-rec-timer");
+  const jingleRecMeter = document.getElementById("jingle-rec-meter");
+  const jingleRecStopBtn = document.getElementById("jingle-rec-stop-btn");
+  const jinglePreviewPanel = document.getElementById("jingle-preview-panel");
+  const jingleRecNameInput = document.getElementById("jingle-rec-name");
+  const jinglePreviewAudio = document.getElementById("jingle-preview-audio");
+  const jingleRecSaveBtn = document.getElementById("jingle-rec-save-btn");
+  const jingleRecDiscardBtn = document.getElementById("jingle-rec-discard-btn");
+  const studioJingleInterval = document.getElementById("studio-jingle-interval");
+  const studioJinglesList = document.getElementById("studio-jingles-list");
+
   let studioAdminData = null;
   let hostBroadcaster = null;
+  let jingleRecorder = null;
+  let pendingRecordedJingle = null;
+  let pendingPreviewUrl = null;
+  const localPreviewAudio = new Audio();
 
   function formatDuration(sec) {
     const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -1573,16 +1702,121 @@
     }
   }
 
+  function renderStudioJingles(jingles) {
+    studioJinglesList.innerHTML = "";
+    if (!jingles || jingles.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent =
+        "Nenhuma vinheta salva ainda. Clique em “Gravar vinheta” ou “+ Enviar MP3/WAV” acima!";
+      studioJinglesList.append(empty);
+      return;
+    }
+
+    for (const jingle of jingles) {
+      const pad = document.createElement("div");
+      pad.className = "jingle-pad";
+
+      const head = document.createElement("div");
+      head.className = "jingle-pad-head";
+
+      const nameEl = document.createElement("div");
+      nameEl.className = "jingle-pad-name";
+      nameEl.textContent = jingle.name;
+
+      const durEl = document.createElement("span");
+      durEl.className = "jingle-pad-dur";
+      durEl.textContent = formatDuration(jingle.durationSec);
+
+      head.append(nameEl, durEl);
+
+      const actions = document.createElement("div");
+      actions.className = "jingle-pad-actions";
+
+      const fireBtn = document.createElement("button");
+      fireBtn.type = "button";
+      fireBtn.className = "btn btn-sm btn-primary btn-fire";
+      fireBtn.textContent = "Jogar no ar";
+      fireBtn.addEventListener("click", async () => {
+        fireBtn.disabled = true;
+        try {
+          const duckLevel = Number(studioDuckSlider.value) / 100;
+          const res = await apiFetch(`/api/admin/studio/jingles/${encodeURIComponent(jingle.id)}/trigger`, {
+            method: "POST",
+            body: JSON.stringify({ duckLevel }),
+          });
+          const listeners = res.listenersCount || 0;
+          showToast(
+            listeners > 0
+              ? `Vinheta "${jingle.name}" disparada ao vivo para ${listeners} ouvinte(s)!`
+              : `Vinheta "${jingle.name}" disparada no ar!`,
+          );
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          setTimeout(() => {
+            fireBtn.disabled = false;
+          }, 1200);
+        }
+      });
+
+      const previewBtn = document.createElement("button");
+      previewBtn.type = "button";
+      previewBtn.className = "btn btn-sm btn-secondary";
+      previewBtn.textContent = "Ouvir";
+      previewBtn.title = "Ouvir prévia só para você";
+      previewBtn.addEventListener("click", () => {
+        localPreviewAudio.pause();
+        localPreviewAudio.src = jingle.audioUrl;
+        localPreviewAudio.play().catch(() => {});
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-sm btn-danger-ghost";
+      delBtn.textContent = "×";
+      delBtn.title = "Remover vinheta";
+      delBtn.setAttribute("aria-label", `Remover vinheta ${jingle.name}`);
+      delBtn.addEventListener("click", async () => {
+        if (!confirm(`Remover a vinheta "${jingle.name}"?`)) return;
+        try {
+          const updated = await apiFetch(`/api/admin/studio/jingles/${encodeURIComponent(jingle.id)}`, {
+            method: "DELETE",
+          });
+          renderStudioAdmin(updated);
+          showToast(`Vinheta "${jingle.name}" removida.`);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      actions.append(fireBtn, previewBtn, delBtn);
+      pad.append(head, actions);
+      studioJinglesList.append(pad);
+    }
+  }
+
   function renderStudioAdmin(data) {
     studioAdminData = data;
+    if (data.config) {
+      applyAppBranding(data.config);
+      studioJingleEveryN = data.config.jingleEveryN || 0;
+    }
+    studioJinglesCache = data.jingles || [];
+
     const count = data.live?.listenersCount ?? 0;
     studioLiveListeners.textContent =
       count === 1 ? "1 ouvindo agora" : `${count} ouvindo agora`;
 
+    studioCfgAppName.value = data.config?.appName || "Rádio Flashback 80";
+    studioCfgAppSub.value = data.config?.appSubtitle || "Sintonizador Web FM • Clássicos de 1980–1989";
     studioCfgFreq.value = data.config?.frequency || "89.9 FM";
     studioCfgName.value = data.config?.stationName || "Rádio Paulo 80 (Ao Vivo)";
     studioCfgHost.value = data.config?.hostName || "Paulo";
     studioCfgTagline.value = data.config?.tagline || "";
+    studioJingleInterval.value = String(data.config?.jingleEveryN || 0);
+
+    renderStudioJingles(data.jingles || []);
 
     const isPlaying = Boolean(data.config?.isPlaying);
     studioPlaypauseBtn.textContent = isPlaying ? "Pausar" : "Tocar";
@@ -1793,12 +2027,142 @@
     }
   });
 
+  function clearPendingJinglePreview() {
+    if (pendingPreviewUrl) {
+      URL.revokeObjectURL(pendingPreviewUrl);
+      pendingPreviewUrl = null;
+    }
+    pendingRecordedJingle = null;
+    jinglePreviewAudio.pause();
+    jinglePreviewAudio.removeAttribute("src");
+    jinglePreviewPanel.classList.add("hidden");
+  }
+
+  function showRecordedJinglePreview(result) {
+    jingleRecorderPanel.classList.add("hidden");
+    jingleRecBtn.disabled = false;
+    if (!result || !result.blob || result.durationSec < 0.5) {
+      showToast("Gravação muito curta. Tente gravar novamente.");
+      return;
+    }
+    clearPendingJinglePreview();
+    pendingRecordedJingle = result;
+    pendingPreviewUrl = URL.createObjectURL(result.blob);
+    jinglePreviewAudio.src = pendingPreviewUrl;
+    jingleRecNameInput.value = `Vinheta ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+    jinglePreviewPanel.classList.remove("hidden");
+    jingleRecNameInput.focus();
+  }
+
+  jingleRecBtn.addEventListener("click", async () => {
+    if (useLocalBackend || !window.RF80Studio) {
+      showToast("A gravação de vinhetas funciona no link oficial do Cloudflare Workers.");
+      return;
+    }
+    clearPendingJinglePreview();
+    jingleRecorder = new window.RF80Studio.JingleMicRecorder({
+      onLevel: (lvl) => {
+        jingleRecMeter.style.width = `${lvl}%`;
+      },
+      onTick: (sec) => {
+        const m = String(Math.floor(sec / 60)).padStart(2, "0");
+        const s = String(sec % 60).padStart(2, "0");
+        jingleRecTimer.textContent = `${m}:${s}`;
+      },
+      onAutoStop: (result) => showRecordedJinglePreview(result),
+    });
+
+    try {
+      jingleRecTimer.textContent = "00:00";
+      jingleRecMeter.style.width = "0%";
+      await jingleRecorder.start();
+      jingleRecBtn.disabled = true;
+      jingleRecorderPanel.classList.remove("hidden");
+      showToast("Gravando vinheta... fale no microfone e clique em Parar quando terminar.");
+    } catch (err) {
+      showToast(err.message || "Permita o acesso ao microfone para gravar vinhetas.");
+    }
+  });
+
+  jingleRecStopBtn.addEventListener("click", () => {
+    if (jingleRecorder && jingleRecorder.isRecording) {
+      const result = jingleRecorder.stop();
+      showRecordedJinglePreview(result);
+    }
+  });
+
+  jingleRecDiscardBtn.addEventListener("click", clearPendingJinglePreview);
+
+  jingleRecSaveBtn.addEventListener("click", async () => {
+    if (!pendingRecordedJingle) return;
+    const name = jingleRecNameInput.value.trim() || "Vinheta da Rádio";
+    jingleRecSaveBtn.disabled = true;
+    try {
+      await window.RF80Studio.uploadJingleInChunks(
+        pendingRecordedJingle.blob,
+        name,
+        pendingRecordedJingle.durationSec,
+      );
+      clearPendingJinglePreview();
+      showToast(`Vinheta "${name}" salva na cartucheira!`);
+      await refreshStudioAdmin();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      jingleRecSaveBtn.disabled = false;
+    }
+  });
+
+  jingleUploadInput.addEventListener("change", async () => {
+    const files = Array.from(jingleUploadInput.files || []);
+    jingleUploadInput.value = "";
+    if (files.length === 0) return;
+    if (useLocalBackend || !window.RF80Studio) {
+      showToast("O envio de vinhetas funciona no link oficial do Cloudflare Workers.");
+      return;
+    }
+
+    let okCount = 0;
+    for (const file of files) {
+      try {
+        await window.RF80Studio.uploadJingleInChunks(file, null, null);
+        okCount++;
+      } catch (err) {
+        showToast(`Erro em "${file.name}": ${err.message}`);
+      }
+    }
+    if (okCount > 0) {
+      showToast(okCount === 1 ? "Vinheta adicionada à cartucheira!" : `${okCount} vinhetas adicionadas!`);
+      await refreshStudioAdmin();
+    }
+  });
+
+  studioJingleInterval.addEventListener("change", async () => {
+    const val = Number(studioJingleInterval.value) || 0;
+    try {
+      const updated = await apiFetch("/api/admin/studio/config", {
+        method: "PUT",
+        body: JSON.stringify({ jingleEveryN: val }),
+      });
+      renderStudioAdmin(updated);
+      showToast(
+        val === 0
+          ? "Vinheta automática desligada (somente disparo manual)."
+          : `Vinheta automática ativada a cada ${val} músicas!`,
+      );
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
   studioConfigForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
       const updated = await apiFetch("/api/admin/studio/config", {
         method: "PUT",
         body: JSON.stringify({
+          appName: studioCfgAppName.value.trim(),
+          appSubtitle: studioCfgAppSub.value.trim(),
           frequency: studioCfgFreq.value.trim() || "89.9 FM",
           stationName: studioCfgName.value.trim(),
           hostName: studioCfgHost.value.trim() || "Paulo",
@@ -1807,7 +2171,7 @@
       });
       renderStudioAdmin(updated);
       await loadStations();
-      showToast("Configurações da sua rádio salvas!");
+      showToast("Nome e configurações da rádio salvos!");
     } catch (err) {
       showToast(err.message);
     }

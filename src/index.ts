@@ -11,7 +11,7 @@ import {
   type AuthenticatedUser,
 } from "./auth";
 import { CURATED_STATIONS, type RadioStation } from "./stations";
-import { getStudioStationCard, handleStudioRoute } from "./studio";
+import { getAppBranding, getStudioStationCard, handleStudioRoute } from "./studio";
 export { RadioStudioDO } from "./studio-do";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -224,8 +224,9 @@ async function handleApiRequest(
     let favoriteIds: string[] = [];
     let customStations: RadioStation[] = [];
 
-    const [studioStation, globalRes, hiddenRes] = await Promise.all([
+    const [studioStation, branding, globalRes, hiddenRes] = await Promise.all([
       getStudioStationCard(env.DB),
+      getAppBranding(env.DB),
       env.DB.prepare(
         "SELECT id, name, frequency, genre, tagline, origin, stream_url FROM global_stations ORDER BY created_at DESC",
       ).all<{
@@ -292,6 +293,7 @@ async function handleApiRequest(
       stations: combinedStations,
       favorites: favoriteIds,
       lastStationId: session?.user.lastStationId ?? null,
+      branding,
     });
   }
 

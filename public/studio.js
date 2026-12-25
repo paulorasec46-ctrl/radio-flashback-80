@@ -130,6 +130,10 @@
           if (this.callbacks.onListenersCount) {
             this.callbacks.onListenersCount(msg.listenersCount || 0);
           }
+        } else if (msg.type === "jingle_play") {
+          if (this.callbacks.onJinglePlay) {
+            this.callbacks.onJinglePlay(msg);
+          }
         }
       });
 
@@ -507,10 +511,226 @@
     return finData.track;
   }
 
+  function encodeWavBlob(int16Samples, sampleRate) {
+    const dataLength = int16Samples.length * 2;
+    const buffer = new ArrayBuffer(44 + dataLength);
+    const view = new DataView(buffer);
+
+    function writeStr(offset, str) {
+      for (let i = 0; i < str.length; i++) {
+        view.setUint8(offset + i, str.charCodeAt(i));
+      }
+    }
+
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + dataLength, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // Mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, dataLength, true);
+
+    let offset = 44;
+    for (let i = 0; i < int16Samples.length; i++) {
+      view.setInt16(offset, int16Samples[i], true);
+      offset += 2;
+    }
+    return new Blob([buffer], { type: "audio/wav" });
+  }
+
+  class JingleMicRecorder {
+    constructor(callbacks) {
+      this.callbacks = callbacks || {};
+      this.isRecording = false;
+      this.mediaStream = null;
+      this.audioCtx = null;
+      this.sourceNode = null;
+      this.processorNode = null;
+      this.silentGain = null;
+      this.chunks = [];
+      this.totalSamples = 0;
+      this.sampleRate = 22050;
+      this.startedAt = 0;
+      this.timerInterval = null;
+    }
+
+    async start() {
+      if (this.isRecording) return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error("Seu navegador não permite gravar pelo microfone aqui.");
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+        video: false,
+      });
+      this.mediaStream = stream;
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      this.audioCtx = audioCtx;
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+
+      const source = audioCtx.createMediaStreamSource(stream);
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+
+      this.sourceNode = source;
+      this.processorNode = processor;
+      this.silentGain = silentGain;
+      this.chunks = [];
+      this.totalSamples = 0;
+      this.startedAt = Date.now();
+      this.isRecording = true;
+
+      processor.onaudioprocess = (event) => {
+        if (!this.isRecording) return;
+        const input = event.inputBuffer.getChannelData(0);
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+        const level = Math.min(100, Math.round(Math.sqrt(sumSq / input.length) * 320));
+        if (this.callbacks.onLevel) this.callbacks.onLevel(level);
+
+        const pcm = downsampleToInt16(input, audioCtx.sampleRate, this.sampleRate);
+        this.chunks.push(pcm);
+        this.totalSamples += pcm.length;
+
+        // Safety cap at 60 seconds
+        if (this.totalSamples >= this.sampleRate * 60) {
+          const result = this.stop();
+          if (this.callbacks.onAutoStop) this.callbacks.onAutoStop(result);
+        }
+      };
+
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+
+      this.timerInterval = setInterval(() => {
+        if (this.callbacks.onTick) {
+          this.callbacks.onTick(Math.floor((Date.now() - this.startedAt) / 1000));
+        }
+      }, 250);
+    }
+
+    stop() {
+      if (!this.isRecording) return null;
+      this.isRecording = false;
+      clearInterval(this.timerInterval);
+
+      if (this.processorNode) {
+        try { this.processorNode.disconnect(); } catch {}
+        this.processorNode = null;
+      }
+      if (this.sourceNode) {
+        try { this.sourceNode.disconnect(); } catch {}
+        this.sourceNode = null;
+      }
+      if (this.silentGain) {
+        try { this.silentGain.disconnect(); } catch {}
+        this.silentGain = null;
+      }
+      if (this.audioCtx) {
+        try { this.audioCtx.close(); } catch {}
+        this.audioCtx = null;
+      }
+      if (this.mediaStream) {
+        for (const t of this.mediaStream.getTracks()) t.stop();
+        this.mediaStream = null;
+      }
+      if (this.callbacks.onLevel) this.callbacks.onLevel(0);
+
+      const merged = new Int16Array(this.totalSamples);
+      let offset = 0;
+      for (const c of this.chunks) {
+        merged.set(c, offset);
+        offset += c.length;
+      }
+      const durationSec = Number((this.totalSamples / this.sampleRate).toFixed(1));
+      const blob = encodeWavBlob(merged, this.sampleRate);
+      return { blob, durationSec };
+    }
+  }
+
+  async function uploadJingleInChunks(blobOrFile, customName, knownDurationSec, onProgress) {
+    const rawName = customName || (blobOrFile.name ? blobOrFile.name.replace(/\.[^.]+$/, "") : "Vinheta da Rádio");
+    const name = rawName.trim().slice(0, 60) || "Vinheta da Rádio";
+    const durationSec =
+      typeof knownDurationSec === "number" && knownDurationSec >= 0.5
+        ? knownDurationSec
+        : await detectAudioDuration(blobOrFile);
+    const mimeType = blobOrFile.type || "audio/wav";
+    const chunkCount = Math.ceil(blobOrFile.size / CHUNK_SIZE);
+
+    const initRes = await fetch("/api/admin/studio/jingles/init", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        durationSec,
+        mimeType,
+        fileSize: blobOrFile.size,
+        chunkCount,
+      }),
+    });
+
+    const initData = await initRes.json().catch(() => ({}));
+    if (!initRes.ok) {
+      throw new Error(initData.error || "Não foi possível iniciar o envio da vinheta.");
+    }
+
+    const jingleId = initData.jingleId;
+    for (let i = 0; i < chunkCount; i++) {
+      const start = i * CHUNK_SIZE;
+      const end = Math.min(blobOrFile.size, start + CHUNK_SIZE);
+      const buf = await blobOrFile.slice(start, end).arrayBuffer();
+
+      const chunkRes = await fetch(
+        `/api/admin/studio/jingles/${encodeURIComponent(jingleId)}/chunk/${i}`,
+        {
+          method: "PUT",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: buf,
+        },
+      );
+      if (!chunkRes.ok) {
+        const err = await chunkRes.json().catch(() => ({}));
+        throw new Error(err.error || `Erro ao enviar parte ${i + 1} da vinheta.`);
+      }
+      if (onProgress) onProgress(Math.round(((i + 1) / chunkCount) * 100), name);
+    }
+
+    const finRes = await fetch(`/api/admin/studio/jingles/${encodeURIComponent(jingleId)}/finalize`, {
+      method: "POST",
+      credentials: "same-origin",
+    });
+    const finData = await finRes.json().catch(() => ({}));
+    if (!finRes.ok) {
+      throw new Error(finData.error || "Não foi possível finalizar o envio da vinheta.");
+    }
+    return finData.jingle;
+  }
+
   window.RF80Studio = {
     STUDIO_STATION_ID: "studio-live",
     StudioListenerClient,
     StudioHostBroadcaster,
+    JingleMicRecorder,
     uploadTrackInChunks,
+    uploadJingleInChunks,
   };
 })();
