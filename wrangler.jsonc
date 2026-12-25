@@ -31,5 +31,19 @@
       "database_id": "e15b745a-c9e1-4543-ace3-43d98e201630",
       "migrations_dir": "migrations"
     }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RADIO_STUDIO",
+        "class_name": "RadioStudioDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RadioStudioDO"]
+    }
   ]
 }

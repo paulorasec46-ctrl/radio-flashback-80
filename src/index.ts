@@ -11,6 +11,8 @@ import {
   type AuthenticatedUser,
 } from "./auth";
 import { CURATED_STATIONS, type RadioStation } from "./stations";
+import { getStudioStationCard, handleStudioRoute } from "./studio";
+export { RadioStudioDO } from "./studio-do";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -80,6 +82,11 @@ async function handleApiRequest(
       service: "radio-flashback-80",
       stationsCount: CURATED_STATIONS.length,
     });
+  }
+
+  if (path.startsWith("/api/studio/") || path.startsWith("/api/admin/studio/")) {
+    const studioRes = await handleStudioRoute(request, env, requireAdmin);
+    if (studioRes) return studioRes;
   }
 
   // --- AUTH ---
@@ -217,7 +224,8 @@ async function handleApiRequest(
     let favoriteIds: string[] = [];
     let customStations: RadioStation[] = [];
 
-    const [globalRes, hiddenRes] = await Promise.all([
+    const [studioStation, globalRes, hiddenRes] = await Promise.all([
+      getStudioStationCard(env.DB),
       env.DB.prepare(
         "SELECT id, name, frequency, genre, tagline, origin, stream_url FROM global_stations ORDER BY created_at DESC",
       ).all<{
@@ -276,8 +284,12 @@ async function handleApiRequest(
       }));
     }
 
+    const combinedStations = studioStation
+      ? [studioStation, ...globalStations, ...visibleCurated, ...customStations]
+      : [...globalStations, ...visibleCurated, ...customStations];
+
     return jsonResponse({
-      stations: [...globalStations, ...visibleCurated, ...customStations],
+      stations: combinedStations,
       favorites: favoriteIds,
       lastStationId: session?.user.lastStationId ?? null,
     });

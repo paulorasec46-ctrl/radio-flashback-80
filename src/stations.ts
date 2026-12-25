@@ -7,6 +7,7 @@ export interface RadioStation {
   streamUrl: string;
   origin: string;
   isCustom?: boolean;
+  isStudio?: boolean;
 }
 
 export const CURATED_STATIONS: readonly RadioStation[] = [

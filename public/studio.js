@@ -1,0 +1,516 @@
+(() => {
+  const TARGET_SAMPLE_RATE = 16000;
+  const CHUNK_SIZE = 256 * 1024; // 256 KB matches Worker STUDIO_CHUNK_SIZE
+
+  function downsampleToInt16(float32Buffer, inputSampleRate, outputSampleRate) {
+    if (outputSampleRate === inputSampleRate) {
+      const out = new Int16Array(float32Buffer.length);
+      for (let i = 0; i < float32Buffer.length; i++) {
+        const s = Math.max(-1, Math.min(1, float32Buffer[i]));
+        out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      return out;
+    }
+    const ratio = inputSampleRate / outputSampleRate;
+    const newLength = Math.max(1, Math.round(float32Buffer.length / ratio));
+    const result = new Int16Array(newLength);
+    let offsetResult = 0;
+    let offsetBuffer = 0;
+    while (offsetResult < result.length) {
+      const nextOffsetBuffer = Math.min(
+        float32Buffer.length,
+        Math.round((offsetResult + 1) * ratio),
+      );
+      let accum = 0;
+      let count = 0;
+      for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
+        accum += float32Buffer[i];
+        count++;
+      }
+      const sample = count > 0 ? Math.max(-1, Math.min(1, accum / count)) : 0;
+      result[offsetResult] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+      offsetResult++;
+      offsetBuffer = nextOffsetBuffer;
+    }
+    return result;
+  }
+
+  function makeWsUrl(role) {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${window.location.host}/api/studio/ws?role=${encodeURIComponent(role)}`;
+  }
+
+  // Listener-side WebSocket + Web Audio live voice receiver
+  class StudioListenerClient {
+    constructor(callbacks) {
+      this.callbacks = callbacks || {};
+      this.ws = null;
+      this.audioCtx = null;
+      this.nextPlayTime = 0;
+      this.pingInterval = null;
+      this.reconnectTimeout = null;
+      this.active = false;
+      this.micLive = false;
+      this.duckLevel = 0.18;
+    }
+
+    ensureAudioContext() {
+      if (!this.audioCtx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          this.audioCtx = new AudioCtx();
+        }
+      }
+      if (this.audioCtx && this.audioCtx.state === "suspended") {
+        this.audioCtx.resume().catch(() => {});
+      }
+    }
+
+    connect() {
+      this.active = true;
+      this.ensureAudioContext();
+      this.openSocket();
+    }
+
+    openSocket() {
+      if (!this.active) return;
+      this.cleanupSocket();
+
+      const ws = new WebSocket(makeWsUrl("listener"));
+      ws.binaryType = "arraybuffer";
+      this.ws = ws;
+
+      ws.addEventListener("open", () => {
+        clearInterval(this.pingInterval);
+        this.pingInterval = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send("ping");
+          }
+        }, 25000);
+      });
+
+      ws.addEventListener("message", (event) => {
+        if (event.data instanceof ArrayBuffer) {
+          this.playPcmChunk(event.data);
+          return;
+        }
+        if (event.data === "pong") return;
+
+        let msg = null;
+        try {
+          msg = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (!msg || !msg.type) return;
+
+        if (msg.type === "studio_state" && msg.state) {
+          this.micLive = Boolean(msg.state.micLive);
+          this.duckLevel = typeof msg.state.duckLevel === "number" ? msg.state.duckLevel : 0.18;
+          if (this.callbacks.onStudioState) this.callbacks.onStudioState(msg.state);
+        } else if (msg.type === "mic_start") {
+          this.micLive = true;
+          this.duckLevel = typeof msg.duckLevel === "number" ? msg.duckLevel : 0.18;
+          this.nextPlayTime = 0;
+          if (this.callbacks.onMicChange) {
+            this.callbacks.onMicChange(true, msg.hostName || "Locutor", this.duckLevel);
+          }
+        } else if (msg.type === "mic_stop") {
+          this.micLive = false;
+          this.nextPlayTime = 0;
+          if (this.callbacks.onMicChange) {
+            this.callbacks.onMicChange(false, "", this.duckLevel);
+          }
+        } else if (msg.type === "duck_level") {
+          this.duckLevel = typeof msg.duckLevel === "number" ? msg.duckLevel : 0.18;
+          if (this.micLive && this.callbacks.onDuckChange) {
+            this.callbacks.onDuckChange(this.duckLevel);
+          }
+        } else if (msg.type === "listeners_count") {
+          if (this.callbacks.onListenersCount) {
+            this.callbacks.onListenersCount(msg.listenersCount || 0);
+          }
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        clearInterval(this.pingInterval);
+        if (this.active) {
+          clearTimeout(this.reconnectTimeout);
+          this.reconnectTimeout = setTimeout(() => this.openSocket(), 2500);
+        }
+      });
+    }
+
+    playPcmChunk(arrayBuffer) {
+      this.ensureAudioContext();
+      if (!this.audioCtx || arrayBuffer.byteLength < 2) return;
+
+      const int16 = new Int16Array(arrayBuffer);
+      const float32 = new Float32Array(int16.length);
+      for (let i = 0; i < int16.length; i++) {
+        float32[i] = int16[i] / 32768;
+      }
+
+      const audioBuffer = this.audioCtx.createBuffer(1, float32.length, TARGET_SAMPLE_RATE);
+      audioBuffer.getChannelData(0).set(float32);
+
+      const source = this.audioCtx.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(this.audioCtx.destination);
+
+      const now = this.audioCtx.currentTime;
+      if (this.nextPlayTime < now || this.nextPlayTime > now + 0.8) {
+        this.nextPlayTime = now + 0.12;
+      }
+      source.start(this.nextPlayTime);
+      this.nextPlayTime += audioBuffer.duration;
+    }
+
+    cleanupSocket() {
+      clearInterval(this.pingInterval);
+      clearTimeout(this.reconnectTimeout);
+      if (this.ws) {
+        try {
+          this.ws.close();
+        } catch {
+          // ignore
+        }
+        this.ws = null;
+      }
+    }
+
+    disconnect() {
+      this.active = false;
+      this.micLive = false;
+      this.nextPlayTime = 0;
+      this.cleanupSocket();
+    }
+  }
+
+  // Admin-side live microphone broadcaster
+  class StudioHostBroadcaster {
+    constructor(callbacks) {
+      this.callbacks = callbacks || {};
+      this.ws = null;
+      this.mediaStream = null;
+      this.audioCtx = null;
+      this.sourceNode = null;
+      this.processorNode = null;
+      this.silentGain = null;
+      this.pingInterval = null;
+      this.isLive = false;
+      this.duckLevel = 0.18;
+      this.pcmQueue = [];
+      this.queuedSamples = 0;
+    }
+
+    async start({ hostName, duckLevel }) {
+      if (this.isLive) return;
+      this.duckLevel = typeof duckLevel === "number" ? duckLevel : 0.18;
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error("Seu navegador não suporta acesso ao microfone neste ambiente.");
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+        video: false,
+      });
+      this.mediaStream = stream;
+
+      const ws = new WebSocket(makeWsUrl("host"));
+      ws.binaryType = "arraybuffer";
+      this.ws = ws;
+
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("Tempo esgotado ao conectar no estúdio.")), 8000);
+        ws.addEventListener("open", () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+        ws.addEventListener("error", () => {
+          clearTimeout(timeout);
+          reject(new Error("Não foi possível conectar ao servidor de transmissão ao vivo."));
+        });
+      });
+
+      ws.addEventListener("message", (event) => {
+        if (typeof event.data !== "string" || event.data === "pong") return;
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === "listeners_count" && this.callbacks.onListenersCount) {
+            this.callbacks.onListenersCount(msg.listenersCount || 0);
+          } else if (msg.type === "studio_state" && msg.state && this.callbacks.onListenersCount) {
+            this.callbacks.onListenersCount(msg.state.listenersCount || 0);
+          }
+        } catch {
+          // ignore
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        if (this.isLive) {
+          this.stop();
+        }
+      });
+
+      ws.send(
+        JSON.stringify({
+          type: "mic_start",
+          hostName: hostName || "Locutor",
+          duckLevel: this.duckLevel,
+        }),
+      );
+
+      this.pingInterval = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send("ping");
+        }
+      }, 20000);
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      this.audioCtx = audioCtx;
+      if (audioCtx.state === "suspended") {
+        await audioCtx.resume();
+      }
+
+      const source = audioCtx.createMediaStreamSource(stream);
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+
+      this.sourceNode = source;
+      this.processorNode = processor;
+      this.silentGain = silentGain;
+      this.pcmQueue = [];
+      this.queuedSamples = 0;
+
+      processor.onaudioprocess = (event) => {
+        if (!this.isLive || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        const input = event.inputBuffer.getChannelData(0);
+
+        // Compute RMS level for live Mic VU meter
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) {
+          sumSq += input[i] * input[i];
+        }
+        const rms = Math.sqrt(sumSq / input.length);
+        const level = Math.min(100, Math.round(rms * 320));
+        if (this.callbacks.onMicLevel) {
+          this.callbacks.onMicLevel(level);
+        }
+
+        const pcm16 = downsampleToInt16(input, audioCtx.sampleRate, TARGET_SAMPLE_RATE);
+        this.pcmQueue.push(pcm16);
+        this.queuedSamples += pcm16.length;
+
+        // Flush ~200ms frames (3200 samples @ 16kHz = 6.4 KB)
+        if (this.queuedSamples >= 3200) {
+          const merged = new Int16Array(this.queuedSamples);
+          let offset = 0;
+          for (const part of this.pcmQueue) {
+            merged.set(part, offset);
+            offset += part.length;
+          }
+          this.pcmQueue = [];
+          this.queuedSamples = 0;
+          try {
+            this.ws.send(merged.buffer);
+          } catch {
+            // ignore transient send error
+          }
+        }
+      };
+
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+
+      this.isLive = true;
+      if (this.callbacks.onStateChange) this.callbacks.onStateChange(true);
+    }
+
+    setDuckLevel(duckLevel) {
+      this.duckLevel = duckLevel;
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ type: "duck_level", duckLevel }));
+      }
+    }
+
+    stop() {
+      const wasLive = this.isLive;
+      this.isLive = false;
+      clearInterval(this.pingInterval);
+
+      if (this.ws) {
+        try {
+          if (this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({ type: "mic_stop" }));
+          }
+          this.ws.close();
+        } catch {
+          // ignore
+        }
+        this.ws = null;
+      }
+
+      if (this.processorNode) {
+        try {
+          this.processorNode.disconnect();
+        } catch {
+          // ignore
+        }
+        this.processorNode = null;
+      }
+      if (this.sourceNode) {
+        try {
+          this.sourceNode.disconnect();
+        } catch {
+          // ignore
+        }
+        this.sourceNode = null;
+      }
+      if (this.silentGain) {
+        try {
+          this.silentGain.disconnect();
+        } catch {
+          // ignore
+        }
+        this.silentGain = null;
+      }
+      if (this.audioCtx) {
+        try {
+          this.audioCtx.close();
+        } catch {
+          // ignore
+        }
+        this.audioCtx = null;
+      }
+      if (this.mediaStream) {
+        for (const track of this.mediaStream.getTracks()) {
+          track.stop();
+        }
+        this.mediaStream = null;
+      }
+
+      if (this.callbacks.onMicLevel) this.callbacks.onMicLevel(0);
+      if (wasLive && this.callbacks.onStateChange) this.callbacks.onStateChange(false);
+    }
+  }
+
+  function parseFilenameMeta(filename) {
+    const clean = filename.replace(/\.[^.]+$/, "").replace(/_/g, " ").trim();
+    const parts = clean.split(/\s+[-–—]\s+/);
+    if (parts.length >= 2) {
+      return {
+        artist: parts[0].trim().slice(0, 60) || "Anos 80",
+        title: parts.slice(1).join(" - ").trim().slice(0, 80) || clean.slice(0, 80),
+      };
+    }
+    return {
+      artist: "Acervo da Rádio",
+      title: clean.slice(0, 80) || "Música sem título",
+    };
+  }
+
+  function detectAudioDuration(file) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file);
+      const probe = new Audio();
+      const done = (val) => {
+        URL.revokeObjectURL(url);
+        resolve(val);
+      };
+      const timer = setTimeout(() => done(180), 5000);
+      probe.preload = "metadata";
+      probe.onloadedmetadata = () => {
+        clearTimeout(timer);
+        const dur = Number.isFinite(probe.duration) && probe.duration >= 2 ? probe.duration : 180;
+        done(Math.round(dur));
+      };
+      probe.onerror = () => {
+        clearTimeout(timer);
+        done(180);
+      };
+      probe.src = url;
+    });
+  }
+
+  async function uploadTrackInChunks(file, customMeta, onProgress) {
+    const inferred = parseFilenameMeta(file.name);
+    const title = (customMeta?.title || inferred.title).trim();
+    const artist = (customMeta?.artist || inferred.artist).trim();
+    const durationSec = await detectAudioDuration(file);
+    const mimeType = file.type || "audio/mpeg";
+    const chunkCount = Math.ceil(file.size / CHUNK_SIZE);
+
+    const initRes = await fetch("/api/admin/studio/tracks/init", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title,
+        artist,
+        durationSec,
+        mimeType,
+        fileSize: file.size,
+        chunkCount,
+      }),
+    });
+
+    const initData = await initRes.json().catch(() => ({}));
+    if (!initRes.ok) {
+      throw new Error(initData.error || "Não foi possível iniciar o envio da música.");
+    }
+
+    const trackId = initData.trackId;
+    for (let i = 0; i < chunkCount; i++) {
+      const start = i * CHUNK_SIZE;
+      const end = Math.min(file.size, start + CHUNK_SIZE);
+      const slice = file.slice(start, end);
+      const buf = await slice.arrayBuffer();
+
+      const chunkRes = await fetch(
+        `/api/admin/studio/tracks/${encodeURIComponent(trackId)}/chunk/${i}`,
+        {
+          method: "PUT",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: buf,
+        },
+      );
+      if (!chunkRes.ok) {
+        const err = await chunkRes.json().catch(() => ({}));
+        throw new Error(err.error || `Erro ao enviar parte ${i + 1} de ${chunkCount}.`);
+      }
+
+      if (onProgress) {
+        onProgress(Math.round(((i + 1) / chunkCount) * 100), title);
+      }
+    }
+
+    const finRes = await fetch(`/api/admin/studio/tracks/${encodeURIComponent(trackId)}/finalize`, {
+      method: "POST",
+      credentials: "same-origin",
+    });
+    const finData = await finRes.json().catch(() => ({}));
+    if (!finRes.ok) {
+      throw new Error(finData.error || "Não foi possível concluir o envio da música.");
+    }
+    return finData.track;
+  }
+
+  window.RF80Studio = {
+    STUDIO_STATION_ID: "studio-live",
+    StudioListenerClient,
+    StudioHostBroadcaster,
+    uploadTrackInChunks,
+  };
+})();

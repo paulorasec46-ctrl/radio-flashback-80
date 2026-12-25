@@ -2,17 +2,18 @@
 
 Aplicativo de **rádio web dos anos 80** simples, tranquilo e fácil de usar, construído com **Cloudflare Workers**, **Workers Static Assets**, **Cloudflare D1** e publicado ao vivo no **GitHub Pages**.
 
-**Acesse ao vivo (Cloudflare Workers + D1):** https://radio-flashback-80.paulorasec46.workers.dev
+**Acesse ao vivo (Cloudflare Workers + D1 + Durable Objects):** https://radio-flashback-80.paulorasec46.workers.dev
+**Baixar App Android (APK v1.1.0):** https://radio-flashback-80.paulorasec46.workers.dev/radio-flashback-80.apk
 **Espelho estático (GitHub Pages):** https://paulorasec46-ctrl.github.io/radio-flashback-80/
 
 ## Recursos
 
+- **Sua Própria Rádio ao Vivo (Meu Estúdio):** envie suas próprias músicas MP3/M4A/OGG/WAV para o banco de dados D1 (AutoDJ sincronizado para todos os ouvintes) e **entre falando ao vivo no microfone** em tempo real via Cloudflare Durable Objects + WebSockets com redução automática da música de fundo (*ducking*).
 - **Sintonizador FM retrô anos 80** com agulha deslizante, visor de frequência e medidor VU animado.
-- **8 estações ao vivo verificadas** (Antena 1 Flashback, 80s80s Hits, Love, Classic Rock, New Wave, Italo Disco, Lite 80s e Awesome 80s).
-- **Contas de ouvintes (Cadastro e Login)** com senhas protegidas por PBKDF2-SHA256 (Web Crypto) e sessões em cookie `HttpOnly` persistidas no Cloudflare D1.
-- **Estações favoritas** e **estações personalizadas** salvas na conta de cada ouvinte.
-- **Timer para dormir** (15, 30 ou 60 minutos).
-- **Mural dos Ouvintes** para trocar saudações enquanto curte a rádio.
+- **8 estações ao vivo verificadas** + gerenciamento oficial pelo **Painel Admin** (`estacoes`, `ouvintes`, `mural`).
+- **Contas de ouvintes (Cadastro e Login)** com senhas protegidas por PBKDF2-SHA256 e sessões em cookie `HttpOnly` no Cloudflare D1.
+- **Aplicativo Android nativo (APK)** com áudio em segundo plano, microfone para locução e envio de músicas direto pelo celular.
+- **Timer para dormir** (15, 30 ou 60 minutos), **Favoritas**, **Compartilhar no WhatsApp** e **Mural dos Ouvintes**.
 
 ## Rodar localmente
 
