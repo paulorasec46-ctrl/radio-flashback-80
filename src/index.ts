@@ -733,6 +733,15 @@ export default {
       }
     }
 
+    if (url.pathname === "/radio-flashback-80.apk") {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (!assetRes.ok) return assetRes;
+      const headers = new Headers(assetRes.headers);
+      headers.set("Content-Type", "application/vnd.android.package-archive");
+      headers.set("Content-Disposition", 'attachment; filename="radio-flashback-80.apk"');
+      return new Response(assetRes.body, { status: assetRes.status, headers });
+    }
+
     return env.ASSETS.fetch(request);
   },
 } satisfies ExportedHandler<Env>;
