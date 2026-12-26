@@ -1878,6 +1878,72 @@
       playNowBtn.textContent = "Tocar";
       playNowBtn.addEventListener("click", () => sendStudioControl("play_track", track.id));
 
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-sm btn-ghost";
+      editBtn.textContent = "Editar";
+      editBtn.addEventListener("click", () => {
+        row.innerHTML = "";
+        const editForm = document.createElement("form");
+        editForm.className = "track-edit-form";
+
+        const titleInput = document.createElement("input");
+        titleInput.type = "text";
+        titleInput.value = track.title;
+        titleInput.placeholder = "Nome da música";
+        titleInput.maxLength = 80;
+        titleInput.required = true;
+
+        const artistInput = document.createElement("input");
+        artistInput.type = "text";
+        artistInput.value = track.artist;
+        artistInput.placeholder = "Artista / Cantor";
+        artistInput.maxLength = 60;
+
+        const formActions = document.createElement("div");
+        formActions.className = "admin-row-actions";
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "submit";
+        saveBtn.className = "btn btn-sm btn-primary";
+        saveBtn.textContent = "Salvar";
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "btn btn-sm btn-ghost";
+        cancelBtn.textContent = "Cancelar";
+        cancelBtn.addEventListener("click", () => renderStudioAdmin(studioAdminData));
+
+        formActions.append(saveBtn, cancelBtn);
+        editForm.append(titleInput, artistInput, formActions);
+
+        editForm.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const newTitle = titleInput.value.trim();
+          const newArtist = artistInput.value.trim() || "Acervo da Rádio";
+          if (!newTitle) return;
+          saveBtn.disabled = true;
+          try {
+            const updated = await apiFetch(`/api/admin/studio/tracks/${encodeURIComponent(track.id)}`, {
+              method: "PATCH",
+              body: JSON.stringify({ title: newTitle, artist: newArtist }),
+            });
+            renderStudioAdmin(updated);
+            if (state.isPlaying && getCurrentStation()?.isStudio) {
+              syncStudioPlayback().catch(() => {});
+            }
+            showToast(`Música renomeada para "${newTitle}"!`);
+          } catch (err) {
+            showToast(err.message);
+            saveBtn.disabled = false;
+          }
+        });
+
+        row.append(editForm);
+        titleInput.focus();
+        titleInput.select();
+      });
+
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "btn btn-sm btn-danger-ghost";
@@ -1895,7 +1961,7 @@
         }
       });
 
-      actions.append(playNowBtn, delBtn);
+      actions.append(playNowBtn, editBtn, delBtn);
       row.append(info, actions);
       studioTracksList.append(row);
     }
