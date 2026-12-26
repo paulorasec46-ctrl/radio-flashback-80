@@ -396,6 +396,116 @@
     }
   }
 
+  // Broadcast FM Studio Voice Processor Chain (Shure SM7B / FM console emulation)
+  function createStudioVoiceChain(audioCtx, enabled = true) {
+    const input = audioCtx.createGain();
+    const output = audioCtx.createGain();
+
+    // 1. High-pass rumble / pop filter (85 Hz)
+    const highpass = audioCtx.createBiquadFilter();
+    highpass.type = "highpass";
+    highpass.frequency.value = 85;
+    highpass.Q.value = 0.7;
+
+    // 2. Warm announcer chest bass (165 Hz)
+    const lowShelf = audioCtx.createBiquadFilter();
+    lowShelf.type = "lowshelf";
+    lowShelf.frequency.value = 165;
+
+    // 3. Boxy room-mud cut (420 Hz)
+    const midCut = audioCtx.createBiquadFilter();
+    midCut.type = "peaking";
+    midCut.frequency.value = 420;
+    midCut.Q.value = 1.2;
+
+    // 4. Broadcast presence & intelligibility boost (3.2 kHz)
+    const presence = audioCtx.createBiquadFilter();
+    presence.type = "peaking";
+    presence.frequency.value = 3200;
+    presence.Q.value = 1.0;
+
+    // 5. Gentle top-end sibilance tamer (6.8 kHz)
+    const lowpass = audioCtx.createBiquadFilter();
+    lowpass.type = "lowpass";
+    lowpass.frequency.value = 6800;
+    lowpass.Q.value = 0.6;
+
+    // 6. Broadcast vocal compressor
+    const compressor = audioCtx.createDynamicsCompressor();
+    compressor.threshold.value = -24;
+    compressor.knee.value = 12;
+    compressor.ratio.value = 6;
+    compressor.attack.value = 0.003;
+    compressor.release.value = 0.14;
+
+    // 7. Subtle treated studio-booth warmth (short 0.16s damped impulse)
+    const dryGain = audioCtx.createGain();
+    const wetGain = audioCtx.createGain();
+    let convolver = null;
+    try {
+      const irLen = Math.floor(audioCtx.sampleRate * 0.16);
+      const irBuf = audioCtx.createBuffer(1, irLen, audioCtx.sampleRate);
+      const irData = irBuf.getChannelData(0);
+      let lp = 0;
+      for (let i = 0; i < irLen; i++) {
+        const decay = Math.pow(1 - i / irLen, 3.2);
+        const white = (Math.random() * 2 - 1) * decay;
+        lp = lp * 0.68 + white * 0.32; // warm damped studio reflections
+        irData[i] = lp;
+      }
+      convolver = audioCtx.createConvolver();
+      convolver.buffer = irBuf;
+    } catch {
+      convolver = null;
+    }
+
+    const makeupGain = audioCtx.createGain();
+
+    // Wire series EQ -> compressor -> parallel dry/booth -> makeup -> output
+    input.connect(highpass);
+    highpass.connect(lowShelf);
+    lowShelf.connect(midCut);
+    midCut.connect(presence);
+    presence.connect(lowpass);
+    lowpass.connect(compressor);
+
+    compressor.connect(dryGain);
+    dryGain.connect(makeupGain);
+
+    if (convolver) {
+      compressor.connect(convolver);
+      convolver.connect(wetGain);
+      wetGain.connect(makeupGain);
+    }
+    makeupGain.connect(output);
+
+    const setEnabled = (isOn) => {
+      const active = Boolean(isOn);
+      highpass.frequency.value = active ? 85 : 20;
+      lowShelf.gain.value = active ? 4.5 : 0;
+      midCut.gain.value = active ? -2.5 : 0;
+      presence.gain.value = active ? 4.2 : 0;
+      lowpass.frequency.value = active ? 6800 : 18000;
+      compressor.ratio.value = active ? 6 : 1.5;
+      compressor.threshold.value = active ? -24 : -10;
+      dryGain.gain.value = active ? 0.96 : 1.0;
+      wetGain.gain.value = active ? 0.09 : 0;
+      makeupGain.gain.value = active ? 1.32 : 1.0;
+    };
+
+    setEnabled(enabled);
+
+    const disconnect = () => {
+      for (const n of [input, highpass, lowShelf, midCut, presence, lowpass, compressor, dryGain, wetGain, convolver, makeupGain, output]) {
+        if (n) {
+          try { n.disconnect(); } catch {}
+        }
+      }
+    };
+
+    return { input, output, setEnabled, disconnect };
+  }
+
   // Admin-side live microphone broadcaster (AudioWorklet-first + ScriptProcessor fallback)
   class StudioHostBroadcaster {
     constructor(callbacks) {
@@ -404,6 +514,7 @@
       this.mediaStream = null;
       this.audioCtx = null;
       this.sourceNode = null;
+      this.voiceChain = null;
       this.workletNode = null;
       this.workletUrl = null;
       this.processorNode = null;
@@ -413,6 +524,7 @@
       this.isLive = false;
       this.duckLevel = 0.18;
       this.monitorEnabled = false;
+      this.studioFxEnabled = true;
       this.pcmQueue = [];
       this.queuedSamples = 0;
       this.packetsSent = 0;
@@ -470,10 +582,11 @@
       }
     }
 
-    async start({ hostName, duckLevel, monitorEnabled }) {
+    async start({ hostName, duckLevel, monitorEnabled, studioFxEnabled }) {
       if (this.isLive) return;
       this.duckLevel = typeof duckLevel === "number" ? duckLevel : 0.18;
       this.monitorEnabled = Boolean(monitorEnabled);
+      this.studioFxEnabled = studioFxEnabled !== false;
       this.packetsSent = 0;
       this.serverAcks = 0;
       this.deliveredListeners = 0;
@@ -570,10 +683,14 @@
       }
 
       const source = audioCtx.createMediaStreamSource(stream);
+      const voiceChain = createStudioVoiceChain(audioCtx, this.studioFxEnabled);
       const monitorGain = audioCtx.createGain();
       monitorGain.gain.value = this.monitorEnabled ? 0.8 : 0.00001;
 
+      source.connect(voiceChain.input);
+
       this.sourceNode = source;
+      this.voiceChain = voiceChain;
       this.monitorGain = monitorGain;
       this.pcmQueue = [];
       this.queuedSamples = 0;
@@ -596,7 +713,7 @@
               this.handleCapturedFloat32(ev.data, audioCtx.sampleRate);
             }
           };
-          source.connect(workletNode);
+          voiceChain.output.connect(workletNode);
           workletNode.connect(monitorGain);
           monitorGain.connect(audioCtx.destination);
           this.workletNode = workletNode;
@@ -617,7 +734,7 @@
           for (let i = 0; i < input.length; i++) output[i] = input[i];
           this.handleCapturedFloat32(input, audioCtx.sampleRate);
         };
-        source.connect(processor);
+        voiceChain.output.connect(processor);
         processor.connect(monitorGain);
         monitorGain.connect(audioCtx.destination);
       }
@@ -646,6 +763,13 @@
       }, 700);
 
       if (this.callbacks.onStateChange) this.callbacks.onStateChange(true);
+    }
+
+    setStudioFxEnabled(enabled) {
+      this.studioFxEnabled = Boolean(enabled);
+      if (this.voiceChain) {
+        this.voiceChain.setEnabled(this.studioFxEnabled);
+      }
     }
 
     setMonitorEnabled(enabled) {
@@ -700,6 +824,14 @@
           // ignore
         }
         this.processorNode = null;
+      }
+      if (this.voiceChain) {
+        try {
+          this.voiceChain.disconnect();
+        } catch {
+          // ignore
+        }
+        this.voiceChain = null;
       }
       if (this.sourceNode) {
         try {
@@ -850,6 +982,7 @@
       this.mediaStream = null;
       this.audioCtx = null;
       this.sourceNode = null;
+      this.voiceChain = null;
       this.processorNode = null;
       this.silentGain = null;
       this.chunks = [];
@@ -859,8 +992,9 @@
       this.timerInterval = null;
     }
 
-    async start() {
+    async start(options) {
       if (this.isRecording) return;
+      const studioFxEnabled = !options || options.studioFxEnabled !== false;
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error("Seu navegador não permite gravar pelo microfone aqui.");
       }
@@ -896,12 +1030,14 @@
       }
 
       const source = audioCtx.createMediaStreamSource(stream);
+      const voiceChain = createStudioVoiceChain(audioCtx, studioFxEnabled);
       const processor = audioCtx.createScriptProcessor(4096, 1, 1);
       // Non-zero gain prevents Chromium/Android WebView from optimizing out the ScriptProcessorNode
       const silentGain = audioCtx.createGain();
       silentGain.gain.value = 0.00001;
 
       this.sourceNode = source;
+      this.voiceChain = voiceChain;
       this.processorNode = processor;
       this.silentGain = silentGain;
       this.chunks = [];
@@ -913,25 +1049,30 @@
         if (!this.isRecording) return;
         const input = event.inputBuffer.getChannelData(0);
         const output = event.outputBuffer.getChannelData(0);
-        for (let i = 0; i < input.length; i++) output[i] = input[i];
-
+        const shaped = new Float32Array(input.length);
         let sumSq = 0;
-        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+        for (let i = 0; i < input.length; i++) {
+          const s = Math.tanh(input[i] * 1.45);
+          shaped[i] = s;
+          output[i] = s;
+          sumSq += s * s;
+        }
         const level = Math.min(100, Math.round(Math.sqrt(sumSq / input.length) * 320));
         if (this.callbacks.onLevel) this.callbacks.onLevel(level);
 
-        const pcm = downsampleToInt16(input, audioCtx.sampleRate, this.sampleRate);
+        const pcm = downsampleToInt16(shaped, audioCtx.sampleRate, this.sampleRate);
         this.chunks.push(pcm);
         this.totalSamples += pcm.length;
 
-        // Safety cap at 60 seconds
-        if (this.totalSamples >= this.sampleRate * 60) {
+        // Safety cap at 45 seconds (matches server jingle limit)
+        if (this.totalSamples >= this.sampleRate * 45) {
           const result = this.stop();
           if (this.callbacks.onAutoStop) this.callbacks.onAutoStop(result);
         }
       };
 
-      source.connect(processor);
+      source.connect(voiceChain.input);
+      voiceChain.output.connect(processor);
       processor.connect(silentGain);
       silentGain.connect(audioCtx.destination);
 
@@ -950,6 +1091,10 @@
       if (this.processorNode) {
         try { this.processorNode.disconnect(); } catch {}
         this.processorNode = null;
+      }
+      if (this.voiceChain) {
+        try { this.voiceChain.disconnect(); } catch {}
+        this.voiceChain = null;
       }
       if (this.sourceNode) {
         try { this.sourceNode.disconnect(); } catch {}

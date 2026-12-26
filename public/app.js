@@ -16,8 +16,12 @@
     listenersCount: 0,
   };
 
-  // DOM references
-  const audio = document.getElementById("radio-audio");
+  // DOM references & Dual-Deck FM Broadcast Mixer
+  const deckA = document.getElementById("radio-audio");
+  const deckB = new Audio();
+  deckB.preload = "auto";
+  let activeDeck = deckA;
+  let standbyDeck = deckB;
   const accountArea = document.getElementById("account-area");
   const signalIndicator = document.getElementById("signal-indicator");
   const statusText = document.getElementById("status-text");
@@ -867,11 +871,20 @@
   }
 
   const jingleAudio = new Audio();
+  const CROSSFADE_SEC = 4.2; // Start 4.2s before song end for seamless zero-gap FM mix
+  const PRELOAD_LEAD_SEC = 14; // Silently buffer next song 14s before transition
+  const deckRampRafs = new WeakMap();
+
   let studioListener = null;
   let studioIsDucked = false;
   let jingleIsDucked = false;
   let studioDuckLevel = 0.18;
   let studioCurrentTrackId = null;
+  let studioNextTrack = null;
+  let preloadedTrackId = null;
+  let crossfadeInProgress = false;
+  let crossfadeRafId = null;
+  let crossfadeOutgoingDeck = null;
   let studioListenerCount = 0;
   let studioJinglesCache = [];
   let studioJingleEveryN = 0;
@@ -879,18 +892,86 @@
   let autoJingleIndex = 0;
   let jingleRestoreTimer = null;
 
-  function applyEffectiveVolume() {
+  function getTargetMusicVolume() {
+    if (state.muted) return 0;
+    const ducked = studioIsDucked || jingleIsDucked;
+    return ducked ? Math.max(0, Math.min(1, state.volume * studioDuckLevel)) : state.volume;
+  }
+
+  function cancelDeckRamp(el) {
+    const id = deckRampRafs.get(el);
+    if (id) {
+      cancelAnimationFrame(id);
+      deckRampRafs.delete(el);
+    }
+  }
+
+  function rampDeckVolume(el, targetVol, durationMs) {
+    if (!el) return;
+    cancelDeckRamp(el);
+    const clampedTarget = Math.max(0, Math.min(1, targetVol));
+    if (!durationMs || durationMs <= 16) {
+      el.volume = clampedTarget;
+      return;
+    }
+    const startVol = el.volume;
+    const startTs = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - startTs) / durationMs);
+      const eased = 0.5 - 0.5 * Math.cos(Math.PI * t);
+      el.volume = Math.max(0, Math.min(1, startVol + (clampedTarget - startVol) * eased));
+      if (t < 1) {
+        deckRampRafs.set(el, requestAnimationFrame(step));
+      } else {
+        deckRampRafs.delete(el);
+      }
+    };
+    deckRampRafs.set(el, requestAnimationFrame(step));
+  }
+
+  function cancelCrossfade() {
+    if (crossfadeRafId) {
+      cancelAnimationFrame(crossfadeRafId);
+      crossfadeRafId = null;
+    }
+    if (crossfadeOutgoingDeck) {
+      try {
+        crossfadeOutgoingDeck.pause();
+        crossfadeOutgoingDeck.removeAttribute("src");
+        crossfadeOutgoingDeck.load();
+      } catch {
+        // ignore
+      }
+      crossfadeOutgoingDeck = null;
+    }
+    crossfadeInProgress = false;
+  }
+
+  function resetStandbyDeck() {
+    preloadedTrackId = null;
+    cancelDeckRamp(standbyDeck);
+    try {
+      standbyDeck.pause();
+      standbyDeck.removeAttribute("src");
+      standbyDeck.load();
+    } catch {
+      // ignore
+    }
+  }
+
+  function applyEffectiveVolume(smoothMs = 0) {
     if (studioListener) {
       studioListener.setVolume(state.volume, state.muted);
     }
-    if (state.muted) {
-      audio.volume = 0;
-      jingleAudio.volume = 0;
-      return;
+    jingleAudio.volume = state.muted ? 0 : state.volume;
+    if (crossfadeInProgress) return; // Active crossfade loop dynamically tracks getTargetMusicVolume()
+    const target = getTargetMusicVolume();
+    if (smoothMs > 0) {
+      rampDeckVolume(activeDeck, target, smoothMs);
+    } else {
+      cancelDeckRamp(activeDeck);
+      activeDeck.volume = target;
     }
-    jingleAudio.volume = state.volume;
-    const ducked = studioIsDucked || jingleIsDucked;
-    audio.volume = ducked ? Math.max(0, Math.min(1, state.volume * studioDuckLevel)) : state.volume;
   }
 
   function refreshLiveBannerUI(micLive, hostName, jingleName) {
@@ -912,10 +993,13 @@
   let activeJingleName = "";
 
   function setLiveVoiceUI(isLive, hostName, duckLevel) {
+    const wasDucked = studioIsDucked;
     studioIsDucked = Boolean(isLive);
     activeMicHostName = isLive ? hostName || "Locutor" : "";
     if (typeof duckLevel === "number") studioDuckLevel = duckLevel;
-    applyEffectiveVolume();
+    // Broadcast console smooth fade: quick 320ms dip down, gentle 550ms rise back up
+    const fadeMs = wasDucked !== studioIsDucked ? (studioIsDucked ? 320 : 550) : 0;
+    applyEffectiveVolume(fadeMs);
     refreshLiveBannerUI(studioIsDucked, activeMicHostName, activeJingleName);
     const station = getCurrentStation();
     if (station && station.isStudio && state.isPlaying) {
@@ -929,7 +1013,7 @@
     jingleAudio.removeAttribute("src");
     jingleIsDucked = false;
     activeJingleName = "";
-    applyEffectiveVolume();
+    applyEffectiveVolume(400);
     refreshLiveBannerUI(studioIsDucked, activeMicHostName, "");
   }
 
@@ -942,14 +1026,14 @@
     jingleIsDucked = true;
     activeJingleName = jingleMsg.name || "Vinheta da Rádio";
     if (typeof jingleMsg.duckLevel === "number") studioDuckLevel = jingleMsg.duckLevel;
-    applyEffectiveVolume();
+    applyEffectiveVolume(280);
     refreshLiveBannerUI(studioIsDucked, activeMicHostName, activeJingleName);
 
     const finish = () => {
       clearTimeout(jingleRestoreTimer);
       jingleIsDucked = false;
       activeJingleName = "";
-      applyEffectiveVolume();
+      applyEffectiveVolume(520);
       refreshLiveBannerUI(studioIsDucked, activeMicHostName, "");
       if (onFinished) onFinished();
     };
@@ -985,15 +1069,186 @@
   }
 
   function disconnectStudioListener() {
+    cancelCrossfade();
+    resetStandbyDeck();
     if (studioListener) {
       studioListener.disconnect();
       studioListener = null;
     }
     stopJingleOverlay();
     studioCurrentTrackId = null;
+    studioNextTrack = null;
     setLiveVoiceUI(false, "", studioDuckLevel);
     studioNowPlayingEl.classList.add("hidden");
     studioNowPlayingEl.textContent = "";
+  }
+
+  function preloadNextStudioTrack(nextTrack) {
+    if (!nextTrack || !nextTrack.audioUrl || nextTrack.id === studioCurrentTrackId) return;
+    if (preloadedTrackId === nextTrack.id || crossfadeInProgress) return;
+    preloadedTrackId = nextTrack.id;
+    try {
+      standbyDeck.pause();
+      standbyDeck.src = nextTrack.audioUrl;
+      standbyDeck.preload = "auto";
+      standbyDeck.volume = 0;
+      standbyDeck.load();
+    } catch {
+      preloadedTrackId = null;
+    }
+  }
+
+  async function crossfadeToStudioTrack(track, { seekTarget = 0, durationMs = 4000, justEndedTrackId = null } = {}) {
+    const outgoing = activeDeck;
+    const incoming = standbyDeck;
+    const hasOutgoingAudio = Boolean(outgoing.getAttribute("src") && !outgoing.paused && outgoing.currentTime > 0.2);
+
+    cancelCrossfade();
+    cancelDeckRamp(outgoing);
+    cancelDeckRamp(incoming);
+
+    const alreadyPreloaded = preloadedTrackId === track.id && incoming.getAttribute("src");
+    if (!alreadyPreloaded) {
+      incoming.pause();
+      incoming.src = track.audioUrl;
+      incoming.preload = "auto";
+    }
+    preloadedTrackId = null;
+    incoming.volume = 0;
+
+    const trackIdForMeta = track.id;
+    const applySeekIfNeeded = () => {
+      if (!Number.isFinite(incoming.duration) || incoming.duration <= 2) return;
+      if (seekTarget >= incoming.duration - 2 && !justEndedTrackId) {
+        notifyStudioTrackEnded(trackIdForMeta, incoming.duration).catch(() => {});
+        return;
+      }
+      if (seekTarget > 1 && seekTarget < incoming.duration - 2) {
+        try {
+          incoming.currentTime = seekTarget;
+        } catch {
+          // ignore seek error
+        }
+      }
+    };
+
+    if (seekTarget > 0) {
+      if (incoming.readyState >= 1) {
+        applySeekIfNeeded();
+      } else {
+        incoming.addEventListener("loadedmetadata", applySeekIfNeeded, { once: true });
+      }
+    }
+
+    if (!alreadyPreloaded) {
+      incoming.load();
+    }
+
+    // Swap decks right before play so events from incoming are treated as active
+    studioCurrentTrackId = track.id;
+    activeDeck = incoming;
+    standbyDeck = outgoing;
+    updateStudioNowPlayingLine(track, studioListenerCount);
+
+    await incoming.play();
+
+    if (!hasOutgoingAudio || durationMs <= 0) {
+      try {
+        outgoing.pause();
+        outgoing.removeAttribute("src");
+        outgoing.load();
+      } catch {
+        // ignore
+      }
+      // Smooth 280ms fade-in so playback starts with zero pop/click
+      rampDeckVolume(incoming, getTargetMusicVolume(), 280);
+      return;
+    }
+
+    // Equal-power broadcast console crossfade (cosine fade-out + sine fade-in)
+    crossfadeInProgress = true;
+    crossfadeOutgoingDeck = outgoing;
+    const startTs = performance.now();
+    const fadeStep = (now) => {
+      if (!crossfadeInProgress) return;
+      const t = Math.min(1, (now - startTs) / durationMs);
+      const master = getTargetMusicVolume();
+      const outGain = Math.cos(t * Math.PI * 0.5);
+      const inGain = Math.sin(t * Math.PI * 0.5);
+      try {
+        outgoing.volume = Math.max(0, Math.min(1, master * outGain));
+        incoming.volume = Math.max(0, Math.min(1, master * inGain));
+      } catch {
+        // ignore
+      }
+      if (t < 1 && !outgoing.ended) {
+        crossfadeRafId = requestAnimationFrame(fadeStep);
+      } else {
+        crossfadeRafId = null;
+        crossfadeInProgress = false;
+        crossfadeOutgoingDeck = null;
+        try {
+          outgoing.pause();
+          outgoing.removeAttribute("src");
+          outgoing.load();
+        } catch {
+          // ignore
+        }
+        incoming.volume = getTargetMusicVolume();
+      }
+    };
+    crossfadeRafId = requestAnimationFrame(fadeStep);
+  }
+
+  async function triggerAutoCrossfade(finishedTrackId, nextTrack, actualDurationSec) {
+    if (crossfadeInProgress || !nextTrack || !state.isPlaying) return;
+
+    tracksSinceLastJingle++;
+    const shouldPlaySweeper =
+      studioJingleEveryN > 0 &&
+      studioJinglesCache.length > 0 &&
+      tracksSinceLastJingle >= studioJingleEveryN;
+
+    if (shouldPlaySweeper) {
+      tracksSinceLastJingle = 0;
+      const nextJingle = studioJinglesCache[autoJingleIndex % studioJinglesCache.length];
+      autoJingleIndex++;
+      // FM Sweeper: jingle plays right over the outgoing fade while incoming track starts softly underneath!
+      playJingleOverlay(nextJingle);
+    }
+
+    try {
+      await crossfadeToStudioTrack(nextTrack, {
+        seekTarget: 0,
+        durationMs: 4000,
+        justEndedTrackId: finishedTrackId,
+      });
+    } catch {
+      // Fallback to server-driven advance if play was blocked
+      notifyStudioTrackEnded(finishedTrackId, actualDurationSec).catch(() => {});
+      return;
+    }
+
+    // Advance server AutoDJ clock silently in background and fetch the NEXT upcoming track
+    apiFetch("/api/studio/track-ended", {
+      method: "POST",
+      body: JSON.stringify({
+        trackId: finishedTrackId || "",
+        actualDurationSec:
+          typeof actualDurationSec === "number" && Number.isFinite(actualDurationSec)
+            ? actualDurationSec
+            : undefined,
+      }),
+    })
+      .then((data) => {
+        if (data.nextTrack) studioNextTrack = data.nextTrack;
+        if (data.config) studioJingleEveryN = data.config.jingleEveryN || 0;
+        if (data.jingles) studioJinglesCache = data.jingles;
+        if (state.user?.isAdmin && adminModal && !adminModal.classList.contains("hidden")) {
+          renderStudioAdmin(data);
+        }
+      })
+      .catch(() => {});
   }
 
   async function applyStudioPlaybackState(data, justEndedTrackId = null) {
@@ -1005,6 +1260,7 @@
       studioJingleEveryN = data.config.jingleEveryN || 0;
     }
     studioJinglesCache = data.jingles || [];
+    studioNextTrack = data.nextTrack || null;
 
     if (data.live) {
       setLiveVoiceUI(data.live.micLive, data.live.hostName, data.live.duckLevel);
@@ -1012,9 +1268,11 @@
     }
 
     if (!data.config.isPlaying || !data.nowPlaying) {
-      audio.pause();
-      audio.removeAttribute("src");
-      audio.load();
+      cancelCrossfade();
+      resetStandbyDeck();
+      activeDeck.pause();
+      activeDeck.removeAttribute("src");
+      activeDeck.load();
       studioCurrentTrackId = null;
       state.isLoading = false;
       state.isPlaying = true;
@@ -1034,6 +1292,7 @@
         const curIdx = activeList.findIndex((t) => t.id === justEndedTrackId);
         if (curIdx !== -1) {
           track = activeList[(curIdx + 1) % activeList.length];
+          studioNextTrack = activeList[(curIdx + 2) % activeList.length];
           offsetSec = 0;
         }
       }
@@ -1041,33 +1300,14 @@
 
     updateStudioNowPlayingLine(track, studioListenerCount);
 
-    const needsLoad = studioCurrentTrackId !== track.id || !audio.getAttribute("src") || audio.paused;
+    const needsLoad = studioCurrentTrackId !== track.id || !activeDeck.getAttribute("src") || activeDeck.paused;
     if (needsLoad) {
-      studioCurrentTrackId = track.id;
-      audio.pause();
-      audio.src = track.audioUrl;
-      applyEffectiveVolume();
-
-      const seekTarget = Math.max(0, Number(offsetSec) || 0);
-      const trackIdForMeta = track.id;
-      const onMeta = () => {
-        if (!Number.isFinite(audio.duration) || audio.duration <= 2) return;
-        if (seekTarget >= audio.duration - 2 && !justEndedTrackId) {
-          // Server clock is already at the very end of this track -> advance instead of replaying from 0:00
-          notifyStudioTrackEnded(trackIdForMeta, audio.duration).catch(() => {});
-          return;
-        }
-        if (seekTarget > 1 && seekTarget < audio.duration - 2) {
-          try {
-            audio.currentTime = seekTarget;
-          } catch {
-            // ignore seek error
-          }
-        }
-      };
-      audio.addEventListener("loadedmetadata", onMeta, { once: true });
-      audio.load();
-      await audio.play();
+      const isManualSwitch = Boolean(studioCurrentTrackId && studioCurrentTrackId !== track.id && !activeDeck.paused);
+      await crossfadeToStudioTrack(track, {
+        seekTarget: Math.max(0, Number(offsetSec) || 0),
+        durationMs: isManualSwitch ? 950 : 0,
+        justEndedTrackId,
+      });
     }
   }
 
@@ -1133,7 +1373,7 @@
           },
           onDuckChange: (duckLevel) => {
             studioDuckLevel = duckLevel;
-            applyEffectiveVolume();
+            applyEffectiveVolume(220);
           },
           onJinglePlay: (jingleMsg) => {
             playJingleOverlay(jingleMsg);
@@ -1170,11 +1410,12 @@
     disconnectStudioListener();
 
     try {
-      audio.pause();
-      audio.src = station.streamUrl;
-      applyEffectiveVolume();
-      audio.load();
-      await audio.play();
+      activeDeck.pause();
+      activeDeck.src = station.streamUrl;
+      activeDeck.volume = 0;
+      activeDeck.load();
+      await activeDeck.play();
+      rampDeckVolume(activeDeck, getTargetMusicVolume(), 260);
     } catch (err) {
       state.isLoading = false;
       state.isPlaying = false;
@@ -1198,9 +1439,10 @@
 
   function stopPlayback(statusLabel = "EM PAUSA") {
     disconnectStudioListener();
-    audio.pause();
-    audio.removeAttribute("src");
-    audio.load();
+    cancelDeckRamp(activeDeck);
+    activeDeck.pause();
+    activeDeck.removeAttribute("src");
+    activeDeck.load();
     state.isPlaying = false;
     state.isLoading = false;
     setSignalState("idle", statusLabel);
@@ -1208,32 +1450,95 @@
     notifyAndroidPlayback(false, "");
   }
 
-  audio.addEventListener("ended", () => {
-    const station = getCurrentStation();
-    if (station && station.isStudio && state.isPlaying) {
-      const finishedTrackId = studioCurrentTrackId;
-      const actualDurationSec =
-        Number.isFinite(audio.duration) && audio.duration >= 5 ? audio.duration : undefined;
-      studioCurrentTrackId = null;
-      tracksSinceLastJingle++;
-      if (
-        studioJingleEveryN > 0 &&
-        studioJinglesCache.length > 0 &&
-        tracksSinceLastJingle >= studioJingleEveryN
-      ) {
-        tracksSinceLastJingle = 0;
-        const nextJingle = studioJinglesCache[autoJingleIndex % studioJinglesCache.length];
-        autoJingleIndex++;
-        playJingleOverlay(nextJingle, () => {
-          if (state.isPlaying) {
-            notifyStudioTrackEnded(finishedTrackId, actualDurationSec).catch(() => {});
-          }
-        });
-        return;
+  function attachDeckListeners(deck) {
+    deck.addEventListener("timeupdate", () => {
+      if (deck !== activeDeck || !state.isPlaying || crossfadeInProgress) return;
+      const station = getCurrentStation();
+      if (!station || !station.isStudio || !studioNextTrack) return;
+      if (!Number.isFinite(deck.duration) || deck.duration < 15) return;
+
+      const remaining = deck.duration - deck.currentTime;
+      if (remaining <= PRELOAD_LEAD_SEC && remaining > CROSSFADE_SEC) {
+        preloadNextStudioTrack(studioNextTrack);
+      } else if (remaining <= CROSSFADE_SEC && remaining > 0.15) {
+        const finishedId = studioCurrentTrackId;
+        const upcoming = studioNextTrack;
+        if (upcoming && upcoming.id !== finishedId) {
+          triggerAutoCrossfade(finishedId, upcoming, deck.duration);
+        }
       }
-      notifyStudioTrackEnded(finishedTrackId, actualDurationSec).catch(() => {});
-    }
-  });
+    });
+
+    deck.addEventListener("ended", () => {
+      if (deck !== activeDeck) return;
+      const station = getCurrentStation();
+      if (station && station.isStudio && state.isPlaying && !crossfadeInProgress) {
+        const finishedTrackId = studioCurrentTrackId;
+        const actualDurationSec =
+          Number.isFinite(deck.duration) && deck.duration >= 5 ? deck.duration : undefined;
+        studioCurrentTrackId = null;
+        tracksSinceLastJingle++;
+        if (
+          studioJingleEveryN > 0 &&
+          studioJinglesCache.length > 0 &&
+          tracksSinceLastJingle >= studioJingleEveryN
+        ) {
+          tracksSinceLastJingle = 0;
+          const nextJingle = studioJinglesCache[autoJingleIndex % studioJinglesCache.length];
+          autoJingleIndex++;
+          playJingleOverlay(nextJingle, () => {
+            if (state.isPlaying) {
+              notifyStudioTrackEnded(finishedTrackId, actualDurationSec).catch(() => {});
+            }
+          });
+          return;
+        }
+        notifyStudioTrackEnded(finishedTrackId, actualDurationSec).catch(() => {});
+      }
+    });
+
+    deck.addEventListener("playing", () => {
+      if (deck !== activeDeck) return;
+      state.isLoading = false;
+      state.isPlaying = true;
+      showPlayerFeedback("");
+      const playingStation = getCurrentStation();
+      const label =
+        playingStation && playingStation.isStudio
+          ? studioIsDucked
+            ? "AO VIVO • LOCUÇÃO"
+            : "AO VIVO • ESTÚDIO"
+          : "AO VIVO • ESTÉREO";
+      setSignalState("playing", label);
+      updatePlayButtonUI();
+      notifyAndroidPlayback(true, playingStation ? playingStation.name : appBrandName);
+    });
+
+    deck.addEventListener("waiting", () => {
+      if (deck !== activeDeck || crossfadeInProgress) return;
+      if (deck.src) {
+        state.isLoading = true;
+        setSignalState("loading", "CARREGANDO ÁUDIO...");
+        updatePlayButtonUI();
+      }
+    });
+
+    deck.addEventListener("error", () => {
+      if (deck !== activeDeck) return;
+      if (!deck.getAttribute("src")) return;
+      state.isLoading = false;
+      state.isPlaying = false;
+      setSignalState("error", "SINAL INDISPONÍVEL");
+      updatePlayButtonUI();
+      notifyAndroidPlayback(false, "");
+      showPlayerFeedback(
+        "Esta estação parece estar temporariamente fora do ar. Tente novamente em instantes.",
+      );
+    });
+  }
+
+  attachDeckListeners(deckA);
+  attachDeckListeners(deckB);
 
   window.__rf80StopFromNative = () => stopPlayback("PAUSADO");
 
@@ -1540,36 +1845,7 @@
     renderMessages();
   }
 
-  // Audio events
-  audio.addEventListener("playing", () => {
-    state.isLoading = false;
-    state.isPlaying = true;
-    showPlayerFeedback("");
-    setSignalState("playing", "AO VIVO • ESTÉREO");
-    updatePlayButtonUI();
-    const playingStation = getCurrentStation();
-    notifyAndroidPlayback(true, playingStation ? playingStation.name : "Rádio Flashback 80");
-  });
-
-  audio.addEventListener("waiting", () => {
-    if (audio.src) {
-      state.isLoading = true;
-      setSignalState("loading", "CARREGANDO ÁUDIO...");
-      updatePlayButtonUI();
-    }
-  });
-
-  audio.addEventListener("error", () => {
-    if (!audio.getAttribute("src")) return;
-    state.isLoading = false;
-    state.isPlaying = false;
-    setSignalState("error", "SINAL INDISPONÍVEL");
-    updatePlayButtonUI();
-    notifyAndroidPlayback(false, "");
-    showPlayerFeedback(
-      "Esta estação parece estar temporariamente fora do ar. Escolha outra frequência abaixo.",
-    );
-  });
+  // Audio events are handled per-deck inside attachDeckListeners(deckA/deckB)
 
   // UI event bindings
   playToggleBtn.addEventListener("click", () => {
@@ -1738,6 +2014,7 @@
   const studioUploadProgress = document.getElementById("studio-upload-progress");
   const studioUploadProgressText = document.getElementById("studio-upload-progress-text");
   const studioUploadProgressBar = document.getElementById("studio-upload-progress-bar");
+  const studioFxToggle = document.getElementById("studio-fx-toggle");
   const studioMonitorToggle = document.getElementById("studio-monitor-toggle");
   const studioPlaylistToolbar = document.getElementById("studio-playlist-toolbar");
   const studioPlaylistSummary = document.getElementById("studio-playlist-summary");
@@ -2258,10 +2535,15 @@
       const hostName = studioCfgHost.value.trim() || state.user?.name || "Paulo";
       const duckLevel = Number(studioDuckSlider.value) / 100;
       const monitorEnabled = Boolean(studioMonitorToggle && studioMonitorToggle.checked);
+      const studioFxEnabled = studioFxToggle ? Boolean(studioFxToggle.checked) : true;
       hostPacketsSent = 0;
       hostServerAcks = 0;
-      await hostBroadcaster.start({ hostName, duckLevel, monitorEnabled });
-      showToast("Você está AO VIVO no microfone!");
+      await hostBroadcaster.start({ hostName, duckLevel, monitorEnabled, studioFxEnabled });
+      showToast(
+        studioFxEnabled
+          ? "Você está AO VIVO no microfone com Filtro de Estúdio FM!"
+          : "Você está AO VIVO no microfone!",
+      );
     } catch (err) {
       showToast(err.message || "Permita o acesso ao microfone para entrar ao vivo.");
       updateHostMicUI(false);
@@ -2269,6 +2551,19 @@
       studioMicToggleBtn.disabled = false;
     }
   });
+
+  if (studioFxToggle) {
+    studioFxToggle.addEventListener("change", () => {
+      if (hostBroadcaster && hostBroadcaster.isLive) {
+        hostBroadcaster.setStudioFxEnabled(studioFxToggle.checked);
+      }
+      showToast(
+        studioFxToggle.checked
+          ? "Filtro de Estúdio FM ativado na sua voz."
+          : "Filtro de Estúdio FM desligado (voz natural).",
+      );
+    });
+  }
 
   if (studioMonitorToggle) {
     studioMonitorToggle.addEventListener("change", () => {
@@ -2411,10 +2706,15 @@
     try {
       jingleRecTimer.textContent = "00:00";
       jingleRecMeter.style.width = "0%";
-      await jingleRecorder.start();
+      const studioFxEnabled = studioFxToggle ? Boolean(studioFxToggle.checked) : true;
+      await jingleRecorder.start({ studioFxEnabled });
       jingleRecBtn.disabled = true;
       jingleRecorderPanel.classList.remove("hidden");
-      showToast("Gravando vinheta... fale no microfone e clique em Parar quando terminar.");
+      showToast(
+        studioFxEnabled
+          ? "Gravando vinheta com Filtro de Estúdio FM... fale no microfone e clique em Parar."
+          : "Gravando vinheta... fale no microfone e clique em Parar quando terminar.",
+      );
     } catch (err) {
       showToast(err.message || "Permita o acesso ao microfone para gravar vinhetas.");
     }

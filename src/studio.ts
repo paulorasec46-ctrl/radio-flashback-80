@@ -117,6 +117,7 @@ export interface StudioStateResponse {
     startedAt: number;
     offsetSec: number;
   } | null;
+  nextTrack: StudioTrackDto | null;
   live: {
     micLive: boolean;
     hostName: string;
@@ -258,6 +259,7 @@ export async function resolveStudioState(env: Env): Promise<StudioStateResponse>
   const activeTracks = tracks.filter((t) => t.in_rotation !== 0);
 
   let nowPlaying: StudioStateResponse["nowPlaying"] = null;
+  let nextTrack: StudioTrackDto | null = null;
 
   if (activeTracks.length > 0) {
     const now = Date.now();
@@ -306,12 +308,20 @@ export async function resolveStudioState(env: Env): Promise<StudioStateResponse>
         startedAt,
         offsetSec: Number(elapsedSec.toFixed(2)),
       };
+      nextTrack =
+        activeTracks.length > 1
+          ? toTrackDto(activeTracks[(idx + 1) % activeTracks.length])
+          : toTrackDto(activeTracks[idx]);
     } else {
       nowPlaying = {
         track: toTrackDto(activeTracks[idx]),
         startedAt,
         offsetSec: 0,
       };
+      nextTrack =
+        activeTracks.length > 1
+          ? toTrackDto(activeTracks[(idx + 1) % activeTracks.length])
+          : toTrackDto(activeTracks[idx]);
     }
   }
 
@@ -337,6 +347,7 @@ export async function resolveStudioState(env: Env): Promise<StudioStateResponse>
     totalStorageBytes,
     maxStorageBytes,
     nowPlaying,
+    nextTrack,
     live: {
       micLive: live.micLive,
       hostName: live.hostName || config.host_name,
