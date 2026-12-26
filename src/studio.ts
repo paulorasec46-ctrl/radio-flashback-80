@@ -672,12 +672,34 @@ export async function handleStudioRoute(
     return jsonResponse({ ok: true, track: toTrackDto(track) }, 200);
   }
 
-  const deleteTrackMatch = /^\/api\/admin\/studio\/tracks\/([^/]+)$/.exec(path);
-  if (deleteTrackMatch && method === "DELETE") {
+  const trackItemMatch = /^\/api\/admin\/studio\/tracks\/([^/]+)$/.exec(path);
+  if (trackItemMatch && method === "PATCH") {
     const auth = await requireAdminFn(request, env);
     if (auth instanceof Response) return auth;
 
-    const trackId = decodeURIComponent(deleteTrackMatch[1]);
+    const trackId = decodeURIComponent(trackItemMatch[1]);
+    const body = await parseJsonBody<{ title?: string; artist?: string }>(request);
+    if (!body) return jsonResponse({ error: "Dados inválidos." }, 400);
+
+    const title = (body.title ?? "").trim().slice(0, 80);
+    const artist = (body.artist ?? "").trim().slice(0, 60) || "Acervo da Rádio";
+    if (title.length < 1) {
+      return jsonResponse({ error: "Informe o nome da música." }, 400);
+    }
+
+    await env.DB.prepare("UPDATE studio_tracks SET title = ?1, artist = ?2 WHERE id = ?3")
+      .bind(title, artist, trackId)
+      .run();
+
+    const state = await resolveStudioState(env);
+    return jsonResponse(state);
+  }
+
+  if (trackItemMatch && method === "DELETE") {
+    const auth = await requireAdminFn(request, env);
+    if (auth instanceof Response) return auth;
+
+    const trackId = decodeURIComponent(trackItemMatch[1]);
     await env.DB.prepare("DELETE FROM studio_track_chunks WHERE track_id = ?1").bind(trackId).run();
     await env.DB.prepare("DELETE FROM studio_tracks WHERE id = ?1").bind(trackId).run();
 

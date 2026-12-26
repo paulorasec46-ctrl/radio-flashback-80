@@ -1692,6 +1692,31 @@ body {
   flex: 1;
 }
 
+.track-edit-form {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.track-edit-form input {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg-input);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.85rem;
+}
+
+.track-edit-form input:focus {
+  outline: none;
+  border-color: var(--amber);
+}
+
 /* Responsive */
 @media (max-width: 740px) {
   .app-shell {
