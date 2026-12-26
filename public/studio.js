@@ -46,12 +46,17 @@
       this.callbacks = callbacks || {};
       this.ws = null;
       this.audioCtx = null;
+      this.voiceGain = null;
+      this.compressor = null;
+      this.volume = 1.0;
+      this.muted = false;
       this.nextPlayTime = 0;
       this.pingInterval = null;
       this.reconnectTimeout = null;
       this.active = false;
       this.micLive = false;
       this.duckLevel = 0.18;
+      this.unlockBound = () => this.ensureAudioContext();
     }
 
     ensureAudioContext() {
@@ -59,6 +64,19 @@
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (AudioCtx) {
           this.audioCtx = new AudioCtx();
+          // Broadcast voice chain: soft compressor + 2.2x voice boost for clear FM speech
+          this.compressor = this.audioCtx.createDynamicsCompressor();
+          this.compressor.threshold.value = -24;
+          this.compressor.knee.value = 18;
+          this.compressor.ratio.value = 6;
+          this.compressor.attack.value = 0.005;
+          this.compressor.release.value = 0.15;
+
+          this.voiceGain = this.audioCtx.createGain();
+          this.updateGain();
+
+          this.voiceGain.connect(this.compressor);
+          this.compressor.connect(this.audioCtx.destination);
         }
       }
       if (this.audioCtx && this.audioCtx.state === "suspended") {
@@ -66,9 +84,22 @@
       }
     }
 
+    setVolume(vol, muted) {
+      this.volume = typeof vol === "number" ? Math.max(0, Math.min(1, vol)) : 1.0;
+      this.muted = Boolean(muted);
+      this.updateGain();
+    }
+
+    updateGain() {
+      if (!this.voiceGain) return;
+      this.voiceGain.gain.value = this.muted ? 0 : this.volume * 2.2;
+    }
+
     connect() {
       this.active = true;
       this.ensureAudioContext();
+      window.addEventListener("pointerdown", this.unlockBound, { passive: true });
+      window.addEventListener("touchstart", this.unlockBound, { passive: true });
       this.openSocket();
     }
 
@@ -94,6 +125,10 @@
           this.playPcmChunk(event.data);
           return;
         }
+        if (typeof Blob !== "undefined" && event.data instanceof Blob) {
+          event.data.arrayBuffer().then((buf) => this.playPcmChunk(buf)).catch(() => {});
+          return;
+        }
         if (event.data === "pong") return;
 
         let msg = null;
@@ -112,6 +147,7 @@
           this.micLive = true;
           this.duckLevel = typeof msg.duckLevel === "number" ? msg.duckLevel : 0.18;
           this.nextPlayTime = 0;
+          this.ensureAudioContext();
           if (this.callbacks.onMicChange) {
             this.callbacks.onMicChange(true, msg.hostName || "Locutor", this.duckLevel);
           }
@@ -148,9 +184,10 @@
 
     playPcmChunk(arrayBuffer) {
       this.ensureAudioContext();
-      if (!this.audioCtx || arrayBuffer.byteLength < 2) return;
+      const validBytes = arrayBuffer.byteLength - (arrayBuffer.byteLength % 2);
+      if (!this.audioCtx || validBytes < 2) return;
 
-      const int16 = new Int16Array(arrayBuffer);
+      const int16 = new Int16Array(arrayBuffer, 0, validBytes / 2);
       const float32 = new Float32Array(int16.length);
       for (let i = 0; i < int16.length; i++) {
         float32[i] = int16[i] / 32768;
@@ -161,11 +198,11 @@
 
       const source = this.audioCtx.createBufferSource();
       source.buffer = audioBuffer;
-      source.connect(this.audioCtx.destination);
+      source.connect(this.voiceGain || this.audioCtx.destination);
 
       const now = this.audioCtx.currentTime;
-      if (this.nextPlayTime < now || this.nextPlayTime > now + 0.8) {
-        this.nextPlayTime = now + 0.12;
+      if (this.nextPlayTime < now + 0.02 || this.nextPlayTime > now + 1.0) {
+        this.nextPlayTime = now + 0.14;
       }
       source.start(this.nextPlayTime);
       this.nextPlayTime += audioBuffer.duration;
@@ -188,6 +225,8 @@
       this.active = false;
       this.micLive = false;
       this.nextPlayTime = 0;
+      window.removeEventListener("pointerdown", this.unlockBound);
+      window.removeEventListener("touchstart", this.unlockBound);
       this.cleanupSocket();
     }
   }
@@ -201,48 +240,70 @@
       this.audioCtx = null;
       this.sourceNode = null;
       this.processorNode = null;
-      this.silentGain = null;
+      this.monitorGain = null;
       this.pingInterval = null;
       this.isLive = false;
       this.duckLevel = 0.18;
+      this.monitorEnabled = false;
       this.pcmQueue = [];
       this.queuedSamples = 0;
+      this.packetsSent = 0;
     }
 
-    async start({ hostName, duckLevel }) {
+    async start({ hostName, duckLevel, monitorEnabled }) {
       if (this.isLive) return;
       this.duckLevel = typeof duckLevel === "number" ? duckLevel : 0.18;
+      this.monitorEnabled = Boolean(monitorEnabled);
+      this.packetsSent = 0;
 
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error("Seu navegador não suporta acesso ao microfone neste ambiente.");
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-        video: false,
-      });
+      // IMPORTANT: Create and resume AudioContext SYNCHRONOUSLY inside user click gesture
+      // before any await, so Chrome/Android/Safari never keep it suspended!
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      this.audioCtx = audioCtx;
+      audioCtx.resume().catch(() => {});
+
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+          video: false,
+        });
+      } catch (err) {
+        this.stop();
+        throw err;
+      }
       this.mediaStream = stream;
 
       const ws = new WebSocket(makeWsUrl("host"));
       ws.binaryType = "arraybuffer";
       this.ws = ws;
 
-      await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error("Tempo esgotado ao conectar no estúdio.")), 8000);
-        ws.addEventListener("open", () => {
-          clearTimeout(timeout);
-          resolve();
+      try {
+        await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error("Tempo esgotado ao conectar no estúdio.")), 8000);
+          ws.addEventListener("open", () => {
+            clearTimeout(timeout);
+            resolve();
+          });
+          ws.addEventListener("error", () => {
+            clearTimeout(timeout);
+            reject(new Error("Não foi possível conectar ao servidor de transmissão ao vivo."));
+          });
         });
-        ws.addEventListener("error", () => {
-          clearTimeout(timeout);
-          reject(new Error("Não foi possível conectar ao servidor de transmissão ao vivo."));
-        });
-      });
+      } catch (err) {
+        this.stop();
+        throw err;
+      }
 
       ws.addEventListener("message", (event) => {
         if (typeof event.data !== "string" || event.data === "pong") return;
@@ -278,27 +339,31 @@
         }
       }, 20000);
 
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const audioCtx = new AudioCtx();
-      this.audioCtx = audioCtx;
       if (audioCtx.state === "suspended") {
         await audioCtx.resume();
       }
 
       const source = audioCtx.createMediaStreamSource(stream);
       const processor = audioCtx.createScriptProcessor(4096, 1, 1);
-      const silentGain = audioCtx.createGain();
-      silentGain.gain.value = 0;
+      // Use non-zero gain (0.00001) when monitor is off so Chromium/Android WebView never culls the audio graph!
+      const monitorGain = audioCtx.createGain();
+      monitorGain.gain.value = this.monitorEnabled ? 0.8 : 0.00001;
 
       this.sourceNode = source;
       this.processorNode = processor;
-      this.silentGain = silentGain;
+      this.monitorGain = monitorGain;
       this.pcmQueue = [];
       this.queuedSamples = 0;
 
       processor.onaudioprocess = (event) => {
         if (!this.isLive || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
         const input = event.inputBuffer.getChannelData(0);
+        const output = event.outputBuffer.getChannelData(0);
+
+        // Pass through to output buffer (controlled by monitorGain) so audio graph stays actively clocked
+        for (let i = 0; i < input.length; i++) {
+          output[i] = input[i];
+        }
 
         // Compute RMS level for live Mic VU meter
         let sumSq = 0;
@@ -306,7 +371,7 @@
           sumSq += input[i] * input[i];
         }
         const rms = Math.sqrt(sumSq / input.length);
-        const level = Math.min(100, Math.round(rms * 320));
+        const level = Math.min(100, Math.round(rms * 380));
         if (this.callbacks.onMicLevel) {
           this.callbacks.onMicLevel(level);
         }
@@ -327,6 +392,10 @@
           this.queuedSamples = 0;
           try {
             this.ws.send(merged.buffer);
+            this.packetsSent++;
+            if (this.callbacks.onPacketsSent) {
+              this.callbacks.onPacketsSent(this.packetsSent);
+            }
           } catch {
             // ignore transient send error
           }
@@ -334,11 +403,18 @@
       };
 
       source.connect(processor);
-      processor.connect(silentGain);
-      silentGain.connect(audioCtx.destination);
+      processor.connect(monitorGain);
+      monitorGain.connect(audioCtx.destination);
 
       this.isLive = true;
       if (this.callbacks.onStateChange) this.callbacks.onStateChange(true);
+    }
+
+    setMonitorEnabled(enabled) {
+      this.monitorEnabled = Boolean(enabled);
+      if (this.monitorGain) {
+        this.monitorGain.gain.value = this.monitorEnabled ? 0.8 : 0.00001;
+      }
     }
 
     setDuckLevel(duckLevel) {
@@ -381,13 +457,13 @@
         }
         this.sourceNode = null;
       }
-      if (this.silentGain) {
+      if (this.monitorGain) {
         try {
-          this.silentGain.disconnect();
+          this.monitorGain.disconnect();
         } catch {
           // ignore
         }
-        this.silentGain = null;
+        this.monitorGain = null;
       }
       if (this.audioCtx) {
         try {
@@ -566,26 +642,37 @@
         throw new Error("Seu navegador não permite gravar pelo microfone aqui.");
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-        video: false,
-      });
-      this.mediaStream = stream;
-
+      // Create and resume AudioContext synchronously inside user click gesture
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       const audioCtx = new AudioCtx();
       this.audioCtx = audioCtx;
+      audioCtx.resume().catch(() => {});
+
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+          video: false,
+        });
+      } catch (err) {
+        try { audioCtx.close(); } catch {}
+        this.audioCtx = null;
+        throw err;
+      }
+      this.mediaStream = stream;
+
       if (audioCtx.state === "suspended") await audioCtx.resume();
 
       const source = audioCtx.createMediaStreamSource(stream);
       const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      // Non-zero gain prevents Chromium/Android WebView from optimizing out the ScriptProcessorNode
       const silentGain = audioCtx.createGain();
-      silentGain.gain.value = 0;
+      silentGain.gain.value = 0.00001;
 
       this.sourceNode = source;
       this.processorNode = processor;
@@ -598,6 +685,9 @@
       processor.onaudioprocess = (event) => {
         if (!this.isRecording) return;
         const input = event.inputBuffer.getChannelData(0);
+        const output = event.outputBuffer.getChannelData(0);
+        for (let i = 0; i < input.length; i++) output[i] = input[i];
+
         let sumSq = 0;
         for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
         const level = Math.min(100, Math.round(Math.sqrt(sumSq / input.length) * 320));

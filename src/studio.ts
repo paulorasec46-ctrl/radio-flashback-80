@@ -41,6 +41,7 @@ export interface StudioTrackRow {
   file_size: number;
   chunk_count: number;
   sort_order: number;
+  in_rotation: number;
   created_at: string;
 }
 
@@ -63,6 +64,7 @@ export interface StudioTrackDto {
   fileSize: number;
   audioUrl: string;
   sortOrder: number;
+  inRotation: boolean;
   createdAt: string;
 }
 
@@ -134,6 +136,7 @@ function toTrackDto(row: StudioTrackRow): StudioTrackDto {
     fileSize: row.file_size,
     audioUrl: `/api/studio/tracks/${encodeURIComponent(row.id)}/audio`,
     sortOrder: row.sort_order,
+    inRotation: row.in_rotation !== 0,
     createdAt: row.created_at,
   };
 }
@@ -180,7 +183,7 @@ async function getConfigRow(db: D1Database): Promise<StudioConfigRow> {
 async function getReadyTracks(db: D1Database): Promise<StudioTrackRow[]> {
   const res = await db
     .prepare(
-      "SELECT id, title, artist, duration_sec, mime_type, file_size, chunk_count, sort_order, created_at FROM studio_tracks WHERE is_ready = 1 ORDER BY sort_order ASC, created_at ASC",
+      "SELECT id, title, artist, duration_sec, mime_type, file_size, chunk_count, sort_order, in_rotation, created_at FROM studio_tracks WHERE is_ready = 1 ORDER BY sort_order ASC, created_at ASC",
     )
     .all<StudioTrackRow>();
   return res.results ?? [];
@@ -233,12 +236,13 @@ export async function resolveStudioState(env: Env): Promise<StudioStateResponse>
     jingles.reduce((sum, j) => sum + (j.file_size || 0), 0);
   const trackDtos = tracks.map(toTrackDto);
   const jingleDtos = jingles.map(toJingleDto);
+  const activeTracks = tracks.filter((t) => t.in_rotation !== 0);
 
   let nowPlaying: StudioStateResponse["nowPlaying"] = null;
 
-  if (tracks.length > 0) {
+  if (activeTracks.length > 0) {
     const now = Date.now();
-    let idx = tracks.findIndex((t) => t.id === config.current_track_id);
+    let idx = activeTracks.findIndex((t) => t.id === config.current_track_id);
     let startedAt = config.track_started_at ?? now;
     let needsUpdate = false;
 
@@ -250,7 +254,7 @@ export async function resolveStudioState(env: Env): Promise<StudioStateResponse>
 
     if (config.is_playing) {
       let elapsedSec = Math.max(0, (now - startedAt) / 1000);
-      const totalPlaylistSec = tracks.reduce((acc, t) => acc + Math.max(5, t.duration_sec || 180), 0);
+      const totalPlaylistSec = activeTracks.reduce((acc, t) => acc + Math.max(5, t.duration_sec || 180), 0);
 
       if (totalPlaylistSec > 0 && elapsedSec >= totalPlaylistSec) {
         const loops = Math.floor(elapsedSec / totalPlaylistSec);
@@ -260,12 +264,12 @@ export async function resolveStudioState(env: Env): Promise<StudioStateResponse>
       }
 
       let guard = 0;
-      while (guard < tracks.length + 2) {
-        const dur = Math.max(5, tracks[idx].duration_sec || 180);
+      while (guard < activeTracks.length + 2) {
+        const dur = Math.max(5, activeTracks[idx].duration_sec || 180);
         if (elapsedSec < dur) break;
         elapsedSec -= dur;
         startedAt += Math.round(dur * 1000);
-        idx = (idx + 1) % tracks.length;
+        idx = (idx + 1) % activeTracks.length;
         needsUpdate = true;
         guard++;
       }
@@ -274,18 +278,18 @@ export async function resolveStudioState(env: Env): Promise<StudioStateResponse>
         await env.DB.prepare(
           "UPDATE studio_config SET current_track_id = ?1, track_started_at = ?2, updated_at = datetime('now') WHERE id = 1",
         )
-          .bind(tracks[idx].id, startedAt)
+          .bind(activeTracks[idx].id, startedAt)
           .run();
       }
 
       nowPlaying = {
-        track: trackDtos[idx],
+        track: toTrackDto(activeTracks[idx]),
         startedAt,
         offsetSec: Number(elapsedSec.toFixed(2)),
       };
     } else {
       nowPlaying = {
-        track: trackDtos[idx],
+        track: toTrackDto(activeTracks[idx]),
         startedAt,
         offsetSec: 0,
       };
@@ -420,6 +424,55 @@ export async function handleStudioRoute(
 
   // Public studio state
   if (path === "/api/studio/state" && method === "GET") {
+    const state = await resolveStudioState(env);
+    return jsonResponse(state);
+  }
+
+  // Public track-ended hook: auto-heals duration_sec and advances AutoDJ cleanly so songs never repeat
+  if (path === "/api/studio/track-ended" && method === "POST") {
+    const body = await parseJsonBody<{ trackId?: string; actualDurationSec?: number }>(request);
+    const trackId = typeof body?.trackId === "string" ? body.trackId.trim() : "";
+
+    if (trackId) {
+      const [config, readyTracks] = await Promise.all([getConfigRow(env.DB), getReadyTracks(env.DB)]);
+      const activeTracks = readyTracks.filter((t) => t.in_rotation !== 0);
+      const idx = activeTracks.findIndex((t) => t.id === trackId);
+
+      if (idx !== -1) {
+        const track = activeTracks[idx];
+        const validActual =
+          typeof body?.actualDurationSec === "number" &&
+          Number.isFinite(body.actualDurationSec) &&
+          body.actualDurationSec >= 5 &&
+          body.actualDurationSec <= 7200
+            ? Math.round(body.actualDurationSec)
+            : null;
+
+        if (validActual && Math.abs(validActual - (track.duration_sec || 0)) >= 1) {
+          await env.DB.prepare("UPDATE studio_tracks SET duration_sec = ?1 WHERE id = ?2")
+            .bind(validActual, track.id)
+            .run();
+        }
+
+        if (config.is_playing && config.current_track_id === track.id) {
+          const effDur = validActual ?? Math.max(5, track.duration_sec || 180);
+          const now = Date.now();
+          const elapsedSec = config.track_started_at ? (now - config.track_started_at) / 1000 : effDur;
+
+          if (elapsedSec >= Math.max(4, effDur - 15)) {
+            const nextTrack = activeTracks[(idx + 1) % activeTracks.length];
+            await env.DB.prepare(
+              "UPDATE studio_config SET current_track_id = ?1, track_started_at = ?2, updated_at = datetime('now') WHERE id = 1",
+            )
+              .bind(nextTrack.id, now)
+              .run();
+            const stub = env.RADIO_STUDIO.getByName("main-studio");
+            await stub.notifyTrackUpdate(nextTrack.id, now, true);
+          }
+        }
+      }
+    }
+
     const state = await resolveStudioState(env);
     return jsonResponse(state);
   }
@@ -638,7 +691,7 @@ export async function handleStudioRoute(
 
     const trackId = decodeURIComponent(finalizeMatch[1]);
     const track = await env.DB.prepare(
-      "SELECT id, title, artist, duration_sec, mime_type, file_size, chunk_count, sort_order, created_at FROM studio_tracks WHERE id = ?1 LIMIT 1",
+      "SELECT id, title, artist, duration_sec, mime_type, file_size, chunk_count, sort_order, in_rotation, created_at FROM studio_tracks WHERE id = ?1 LIMIT 1",
     )
       .bind(trackId)
       .first<StudioTrackRow>();
@@ -678,18 +731,46 @@ export async function handleStudioRoute(
     if (auth instanceof Response) return auth;
 
     const trackId = decodeURIComponent(trackItemMatch[1]);
-    const body = await parseJsonBody<{ title?: string; artist?: string }>(request);
+    const body = await parseJsonBody<{ title?: string; artist?: string; inRotation?: boolean }>(request);
     if (!body) return jsonResponse({ error: "Dados inválidos." }, 400);
 
-    const title = (body.title ?? "").trim().slice(0, 80);
-    const artist = (body.artist ?? "").trim().slice(0, 60) || "Acervo da Rádio";
+    const existing = await env.DB.prepare(
+      "SELECT id, title, artist, in_rotation FROM studio_tracks WHERE id = ?1 AND is_ready = 1 LIMIT 1",
+    )
+      .bind(trackId)
+      .first<{ id: string; title: string; artist: string; in_rotation: number }>();
+    if (!existing) return jsonResponse({ error: "Música não encontrada." }, 404);
+
+    const title = body.title !== undefined ? body.title.trim().slice(0, 80) : existing.title;
+    const artist =
+      body.artist !== undefined ? body.artist.trim().slice(0, 60) || "Acervo da Rádio" : existing.artist;
+    const inRotation =
+      typeof body.inRotation === "boolean" ? (body.inRotation ? 1 : 0) : existing.in_rotation;
+
     if (title.length < 1) {
       return jsonResponse({ error: "Informe o nome da música." }, 400);
     }
 
-    await env.DB.prepare("UPDATE studio_tracks SET title = ?1, artist = ?2 WHERE id = ?3")
-      .bind(title, artist, trackId)
+    await env.DB.prepare("UPDATE studio_tracks SET title = ?1, artist = ?2, in_rotation = ?3 WHERE id = ?4")
+      .bind(title, artist, inRotation, trackId)
       .run();
+
+    if (typeof body.inRotation === "boolean") {
+      const [config, readyTracks] = await Promise.all([getConfigRow(env.DB), getReadyTracks(env.DB)]);
+      const activeTracks = readyTracks.filter((t) => t.in_rotation !== 0);
+      const currentStillActive = activeTracks.some((t) => t.id === config.current_track_id);
+      if (!currentStillActive) {
+        const nextId = activeTracks[0]?.id ?? null;
+        const now = nextId ? Date.now() : null;
+        await env.DB.prepare(
+          "UPDATE studio_config SET current_track_id = ?1, track_started_at = ?2, updated_at = datetime('now') WHERE id = 1",
+        )
+          .bind(nextId, now)
+          .run();
+        const stub = env.RADIO_STUDIO.getByName("main-studio");
+        await stub.notifyTrackUpdate(nextId, now, Boolean(config.is_playing) && Boolean(nextId));
+      }
+    }
 
     const state = await resolveStudioState(env);
     return jsonResponse(state);
@@ -705,7 +786,7 @@ export async function handleStudioRoute(
 
     const config = await getConfigRow(env.DB);
     if (config.current_track_id === trackId) {
-      const remaining = await getReadyTracks(env.DB);
+      const remaining = (await getReadyTracks(env.DB)).filter((t) => t.in_rotation !== 0);
       const nextId = remaining[0]?.id ?? null;
       const now = nextId ? Date.now() : null;
       await env.DB.prepare(
@@ -879,6 +960,116 @@ export async function handleStudioRoute(
     return jsonResponse(state);
   }
 
+  // --- PLAYLIST SELECTION & ORDERING ---
+  if (path === "/api/admin/studio/playlist" && method === "POST") {
+    const auth = await requireAdminFn(request, env);
+    if (auth instanceof Response) return auth;
+
+    const body = await parseJsonBody<{
+      action?: "move" | "shuffle" | "select_all" | "select_none" | "play_selected";
+      trackId?: string;
+      direction?: "up" | "down";
+    }>(request);
+
+    const action = body?.action;
+    const [config, tracks] = await Promise.all([getConfigRow(env.DB), getReadyTracks(env.DB)]);
+
+    if (tracks.length === 0) {
+      return jsonResponse({ error: "Envie músicas para montar sua programação." }, 400);
+    }
+
+    if (action === "move" && body?.trackId && (body.direction === "up" || body.direction === "down")) {
+      const idx = tracks.findIndex((t) => t.id === body.trackId);
+      if (idx === -1) return jsonResponse({ error: "Música não encontrada." }, 404);
+      const targetIdx = body.direction === "up" ? idx - 1 : idx + 1;
+      if (targetIdx >= 0 && targetIdx < tracks.length) {
+        const reordered = [...tracks];
+        const [moved] = reordered.splice(idx, 1);
+        reordered.splice(targetIdx, 0, moved);
+        await env.DB.batch(
+          reordered.map((t, i) =>
+            env.DB.prepare("UPDATE studio_tracks SET sort_order = ?1 WHERE id = ?2").bind(i + 1, t.id),
+          ),
+        );
+      }
+      const state = await resolveStudioState(env);
+      return jsonResponse(state);
+    }
+
+    if (action === "shuffle") {
+      const shuffled = [...tracks];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      await env.DB.batch(
+        shuffled.map((t, i) =>
+          env.DB.prepare("UPDATE studio_tracks SET sort_order = ?1 WHERE id = ?2").bind(i + 1, t.id),
+        ),
+      );
+      const firstActive = shuffled.find((t) => t.in_rotation !== 0);
+      if (firstActive && config.is_playing) {
+        const now = Date.now();
+        await env.DB.prepare(
+          "UPDATE studio_config SET current_track_id = ?1, track_started_at = ?2, is_playing = 1, updated_at = datetime('now') WHERE id = 1",
+        )
+          .bind(firstActive.id, now)
+          .run();
+        const stub = env.RADIO_STUDIO.getByName("main-studio");
+        await stub.notifyTrackUpdate(firstActive.id, now, true);
+      }
+      const state = await resolveStudioState(env);
+      return jsonResponse(state);
+    }
+
+    if (action === "select_all") {
+      await env.DB.prepare("UPDATE studio_tracks SET in_rotation = 1 WHERE is_ready = 1").run();
+      if (!config.current_track_id) {
+        const now = Date.now();
+        await env.DB.prepare(
+          "UPDATE studio_config SET current_track_id = ?1, track_started_at = ?2, is_playing = 1, updated_at = datetime('now') WHERE id = 1",
+        )
+          .bind(tracks[0].id, now)
+          .run();
+        const stub = env.RADIO_STUDIO.getByName("main-studio");
+        await stub.notifyTrackUpdate(tracks[0].id, now, true);
+      }
+      const state = await resolveStudioState(env);
+      return jsonResponse(state);
+    }
+
+    if (action === "select_none") {
+      await env.DB.prepare("UPDATE studio_tracks SET in_rotation = 0 WHERE is_ready = 1").run();
+      await env.DB.prepare(
+        "UPDATE studio_config SET current_track_id = NULL, track_started_at = NULL, updated_at = datetime('now') WHERE id = 1",
+      ).run();
+      const stub = env.RADIO_STUDIO.getByName("main-studio");
+      await stub.notifyTrackUpdate(null, null, false);
+      const state = await resolveStudioState(env);
+      return jsonResponse(state);
+    }
+
+    if (action === "play_selected") {
+      const activeTracks = tracks.filter((t) => t.in_rotation !== 0);
+      if (activeTracks.length === 0) {
+        return jsonResponse({ error: "Marque pelo menos 1 música na lista para tocar direto." }, 400);
+      }
+      const firstId = activeTracks[0].id;
+      const now = Date.now();
+      await env.DB.prepare(
+        "UPDATE studio_config SET current_track_id = ?1, track_started_at = ?2, is_playing = 1, updated_at = datetime('now') WHERE id = 1",
+      )
+        .bind(firstId, now)
+        .run();
+      const stub = env.RADIO_STUDIO.getByName("main-studio");
+      await stub.notifyTrackUpdate(firstId, now, true);
+      const state = await resolveStudioState(env);
+      return jsonResponse(state);
+    }
+
+    return jsonResponse({ error: "Ação de programação inválida." }, 400);
+  }
+
   // --- AUTODJ PLAYBACK CONTROLS ---
   if (path === "/api/admin/studio/control" && method === "POST") {
     const auth = await requireAdminFn(request, env);
@@ -896,11 +1087,34 @@ export async function handleStudioRoute(
       return jsonResponse({ error: "Envie pelo menos uma música antes de iniciar o AutoDJ." }, 400);
     }
 
+    if (action === "play_track" && body?.trackId) {
+      const found = tracks.find((t) => t.id === body.trackId);
+      if (!found) return jsonResponse({ error: "Música não encontrada." }, 404);
+      if (found.in_rotation === 0) {
+        await env.DB.prepare("UPDATE studio_tracks SET in_rotation = 1 WHERE id = ?1").bind(found.id).run();
+      }
+      const startedAt = Date.now();
+      await env.DB.prepare(
+        "UPDATE studio_config SET current_track_id = ?1, track_started_at = ?2, is_playing = 1, updated_at = datetime('now') WHERE id = 1",
+      )
+        .bind(found.id, startedAt)
+        .run();
+      const stub = env.RADIO_STUDIO.getByName("main-studio");
+      await stub.notifyTrackUpdate(found.id, startedAt, true);
+      const state = await resolveStudioState(env);
+      return jsonResponse(state);
+    }
+
+    const activeTracks = tracks.filter((t) => t.in_rotation !== 0);
+    if (activeTracks.length === 0) {
+      return jsonResponse({ error: "Marque pelo menos uma música na seleção para tocar direto." }, 400);
+    }
+
     const currentIdx = Math.max(
       0,
-      tracks.findIndex((t) => t.id === config.current_track_id),
+      activeTracks.findIndex((t) => t.id === config.current_track_id),
     );
-    let targetId = tracks[currentIdx].id;
+    let targetId = activeTracks[currentIdx].id;
     let startedAt = Date.now();
     let isPlaying = Boolean(config.is_playing);
 
@@ -910,15 +1124,10 @@ export async function handleStudioRoute(
       isPlaying = false;
       startedAt = config.track_started_at ?? Date.now();
     } else if (action === "next") {
-      targetId = tracks[(currentIdx + 1) % tracks.length].id;
+      targetId = activeTracks[(currentIdx + 1) % activeTracks.length].id;
       isPlaying = true;
     } else if (action === "prev") {
-      targetId = tracks[(currentIdx - 1 + tracks.length) % tracks.length].id;
-      isPlaying = true;
-    } else if (action === "play_track" && body?.trackId) {
-      const found = tracks.find((t) => t.id === body.trackId);
-      if (!found) return jsonResponse({ error: "Música não encontrada." }, 404);
-      targetId = found.id;
+      targetId = activeTracks[(currentIdx - 1 + activeTracks.length) % activeTracks.length].id;
       isPlaying = true;
     } else {
       return jsonResponse({ error: "Ação inválida." }, 400);

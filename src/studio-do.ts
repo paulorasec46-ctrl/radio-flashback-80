@@ -194,10 +194,19 @@ export class RadioStudioDO extends DurableObject<Env> {
     if (!att) return;
 
     // Live PCM voice frame from Admin host -> relay to all listeners
-    if (message instanceof ArrayBuffer) {
+    if (typeof message !== "string") {
       if (att.role !== "host") return;
-      if (message.byteLength === 0 || message.byteLength > 65_536) return;
-      this.broadcastBinaryToListeners(message, ws);
+      let bytes: ArrayBuffer;
+      if (message instanceof ArrayBuffer) {
+        bytes = message;
+      } else {
+        const view = message as ArrayBufferView;
+        const copy = new Uint8Array(view.byteLength);
+        copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+        bytes = copy.buffer;
+      }
+      if (bytes.byteLength === 0 || bytes.byteLength > 65_536) return;
+      this.broadcastBinaryToListeners(bytes, ws);
       return;
     }
 
