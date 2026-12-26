@@ -407,6 +407,11 @@
               <input type="range" id="studio-duck-slider" min="0" max="50" value="18" />
             </div>
 
+            <label class="studio-monitor-row" for="studio-monitor-toggle">
+              <input type="checkbox" id="studio-monitor-toggle" />
+              <span>Ouvir retorno (testar minha voz no fone / alto-falante)</span>
+            </label>
+
             <div class="studio-autodj-bar">
               <div class="studio-autodj-info">
                 <span class="admin-badge">AutoDJ</span>
@@ -488,6 +493,16 @@
               <div class="upload-progress-text" id="studio-upload-progress-text">Enviando...</div>
               <div class="upload-progress-track">
                 <div class="upload-progress-bar" id="studio-upload-progress-bar"></div>
+              </div>
+            </div>
+
+            <div class="studio-playlist-toolbar hidden" id="studio-playlist-toolbar">
+              <span class="studio-playlist-summary" id="studio-playlist-summary">0 selecionadas para tocar direto</span>
+              <div class="studio-playlist-actions">
+                <button type="button" class="btn btn-sm btn-primary" id="studio-play-selected-btn">Tocar seleção</button>
+                <button type="button" class="btn btn-sm btn-secondary" id="studio-shuffle-btn">Embaralhar</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="studio-select-all-btn">Todas</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="studio-select-none-btn">Nenhuma</button>
               </div>
             </div>
 

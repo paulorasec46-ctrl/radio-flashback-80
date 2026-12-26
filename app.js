@@ -860,6 +860,9 @@
   let jingleRestoreTimer = null;
 
   function applyEffectiveVolume() {
+    if (studioListener) {
+      studioListener.setVolume(state.volume, state.muted);
+    }
     if (state.muted) {
       audio.volume = 0;
       jingleAudio.volume = 0;
@@ -894,6 +897,10 @@
     if (typeof duckLevel === "number") studioDuckLevel = duckLevel;
     applyEffectiveVolume();
     refreshLiveBannerUI(studioIsDucked, activeMicHostName, activeJingleName);
+    const station = getCurrentStation();
+    if (station && station.isStudio && state.isPlaying) {
+      setSignalState("playing", studioIsDucked ? "AO VIVO • LOCUÇÃO" : "AO VIVO • ESTÚDIO");
+    }
   }
 
   function stopJingleOverlay() {
@@ -969,11 +976,10 @@
     studioNowPlayingEl.textContent = "";
   }
 
-  async function syncStudioPlayback() {
+  async function applyStudioPlaybackState(data, justEndedTrackId = null) {
     const station = getCurrentStation();
     if (!station || !station.isStudio) return;
 
-    const data = await apiFetch("/api/studio/state");
     if (data.config) {
       applyAppBranding(data.config);
       studioJingleEveryN = data.config.jingleEveryN || 0;
@@ -999,7 +1005,20 @@
       return;
     }
 
-    const { track, offsetSec } = data.nowPlaying;
+    let { track, offsetSec } = data.nowPlaying;
+
+    // Safeguard: never immediately replay the exact track that just finished if other active tracks exist
+    if (justEndedTrackId && track.id === justEndedTrackId) {
+      const activeList = (data.tracks || []).filter((t) => t.inRotation !== false);
+      if (activeList.length > 1) {
+        const curIdx = activeList.findIndex((t) => t.id === justEndedTrackId);
+        if (curIdx !== -1) {
+          track = activeList[(curIdx + 1) % activeList.length];
+          offsetSec = 0;
+        }
+      }
+    }
+
     updateStudioNowPlayingLine(track, studioListenerCount);
 
     const needsLoad = studioCurrentTrackId !== track.id || !audio.getAttribute("src") || audio.paused;
@@ -1010,8 +1029,15 @@
       applyEffectiveVolume();
 
       const seekTarget = Math.max(0, Number(offsetSec) || 0);
+      const trackIdForMeta = track.id;
       const onMeta = () => {
-        if (seekTarget > 1 && Number.isFinite(audio.duration) && seekTarget < audio.duration - 2) {
+        if (!Number.isFinite(audio.duration) || audio.duration <= 2) return;
+        if (seekTarget >= audio.duration - 2 && !justEndedTrackId) {
+          // Server clock is already at the very end of this track -> advance instead of replaying from 0:00
+          notifyStudioTrackEnded(trackIdForMeta, audio.duration).catch(() => {});
+          return;
+        }
+        if (seekTarget > 1 && seekTarget < audio.duration - 2) {
           try {
             audio.currentTime = seekTarget;
           } catch {
@@ -1023,6 +1049,32 @@
       audio.load();
       await audio.play();
     }
+  }
+
+  async function syncStudioPlayback() {
+    const station = getCurrentStation();
+    if (!station || !station.isStudio) return;
+    const data = await apiFetch("/api/studio/state");
+    await applyStudioPlaybackState(data, null);
+  }
+
+  async function notifyStudioTrackEnded(finishedTrackId, actualDurationSec) {
+    const station = getCurrentStation();
+    if (!station || !station.isStudio || !state.isPlaying) return;
+    const data = await apiFetch("/api/studio/track-ended", {
+      method: "POST",
+      body: JSON.stringify({
+        trackId: finishedTrackId || "",
+        actualDurationSec:
+          typeof actualDurationSec === "number" && Number.isFinite(actualDurationSec)
+            ? actualDurationSec
+            : undefined,
+      }),
+    });
+    if (state.user?.isAdmin && adminModal && !adminModal.classList.contains("hidden")) {
+      renderStudioAdmin(data);
+    }
+    await applyStudioPlaybackState(data, finishedTrackId);
   }
 
   async function startPlayback() {
@@ -1077,6 +1129,7 @@
           },
         });
         studioListener.connect();
+        studioListener.setVolume(state.volume, state.muted);
         await syncStudioPlayback();
       } catch (err) {
         disconnectStudioListener();
@@ -1133,6 +1186,9 @@
   audio.addEventListener("ended", () => {
     const station = getCurrentStation();
     if (station && station.isStudio && state.isPlaying) {
+      const finishedTrackId = studioCurrentTrackId;
+      const actualDurationSec =
+        Number.isFinite(audio.duration) && audio.duration >= 5 ? audio.duration : undefined;
       studioCurrentTrackId = null;
       tracksSinceLastJingle++;
       if (
@@ -1144,11 +1200,13 @@
         const nextJingle = studioJinglesCache[autoJingleIndex % studioJinglesCache.length];
         autoJingleIndex++;
         playJingleOverlay(nextJingle, () => {
-          if (state.isPlaying) syncStudioPlayback().catch(() => {});
+          if (state.isPlaying) {
+            notifyStudioTrackEnded(finishedTrackId, actualDurationSec).catch(() => {});
+          }
         });
         return;
       }
-      syncStudioPlayback().catch(() => {});
+      notifyStudioTrackEnded(finishedTrackId, actualDurationSec).catch(() => {});
     }
   });
 
@@ -1642,6 +1700,13 @@
   const studioUploadProgress = document.getElementById("studio-upload-progress");
   const studioUploadProgressText = document.getElementById("studio-upload-progress-text");
   const studioUploadProgressBar = document.getElementById("studio-upload-progress-bar");
+  const studioMonitorToggle = document.getElementById("studio-monitor-toggle");
+  const studioPlaylistToolbar = document.getElementById("studio-playlist-toolbar");
+  const studioPlaylistSummary = document.getElementById("studio-playlist-summary");
+  const studioPlaySelectedBtn = document.getElementById("studio-play-selected-btn");
+  const studioShuffleBtn = document.getElementById("studio-shuffle-btn");
+  const studioSelectAllBtn = document.getElementById("studio-select-all-btn");
+  const studioSelectNoneBtn = document.getElementById("studio-select-none-btn");
   const studioTracksList = document.getElementById("studio-tracks-list");
   const studioConfigForm = document.getElementById("studio-config-form");
   const studioCfgAppName = document.getElementById("studio-cfg-app-name");
@@ -1668,6 +1733,8 @@
 
   let studioAdminData = null;
   let hostBroadcaster = null;
+  let hostPacketsSent = 0;
+  let hostLiveListeners = 0;
   let jingleRecorder = null;
   let pendingRecordedJingle = null;
   let pendingPreviewUrl = null;
@@ -1687,12 +1754,29 @@
     return `${Math.round(bytes / 1024)} KB`;
   }
 
+  function renderHostBoothStatus(isLive) {
+    if (!isLive) {
+      studioBoothStatus.textContent =
+        "Microfone desligado • Aperte abaixo para entrar falando para quem está ouvindo sua rádio.";
+      return;
+    }
+    const pktLabel =
+      hostPacketsSent > 0
+        ? `NO AR • Transmitindo voz (${hostPacketsSent} pacotes enviados)`
+        : "NO AR • Microfone aberto, fale para testar a barrinha de Voz";
+    const freqLabel = studioAdminData?.config?.frequency || "89.9 FM";
+    const listenerHint =
+      hostLiveListeners > 0
+        ? ` • ${hostLiveListeners === 1 ? "1 ouvinte recebendo" : `${hostLiveListeners} ouvintes recebendo`}`
+        : ` • Nenhum ouvinte sintonizado na ${freqLabel} ainda (no outro aparelho, escolha a ${freqLabel} e aperte Ouvir agora)`;
+    studioBoothStatus.textContent = `${pktLabel}${listenerHint}`;
+  }
+
   function updateHostMicUI(isLive) {
     studioMicToggleBtn.classList.toggle("is-live", isLive);
     studioMicLabel.textContent = isLive ? "Sair do microfone (NO AR)" : "Entrar falando no ar";
-    studioBoothStatus.textContent = isLive
-      ? "NO AR! Sua voz está sendo transmitida ao vivo agora para todos os ouvintes da sua rádio."
-      : "Microfone desligado • Aperte abaixo para entrar falando para quem está ouvindo sua rádio.";
+    if (!isLive) hostPacketsSent = 0;
+    renderHostBoothStatus(isLive);
 
     const openAdminBtn = document.getElementById("open-admin-btn");
     if (openAdminBtn) {
@@ -1805,8 +1889,12 @@
     studioJinglesCache = data.jingles || [];
 
     const count = data.live?.listenersCount ?? 0;
+    hostLiveListeners = count;
     studioLiveListeners.textContent =
       count === 1 ? "1 ouvindo agora" : `${count} ouvindo agora`;
+    if (hostBroadcaster && hostBroadcaster.isLive) {
+      renderHostBoothStatus(true);
+    }
 
     studioCfgAppName.value = data.config?.appName || "Rádio Flashback 80";
     studioCfgAppSub.value = data.config?.appSubtitle || "Sintonizador Web FM • Clássicos de 1980–1989";
@@ -1818,21 +1906,37 @@
 
     renderStudioJingles(data.jingles || []);
 
+    const tracks = data.tracks || [];
+    const totalTracks = tracks.length;
+    const selectedCount = tracks.filter((t) => t.inRotation !== false).length;
+
     const isPlaying = Boolean(data.config?.isPlaying);
     studioPlaypauseBtn.textContent = isPlaying ? "Pausar" : "Tocar";
     if (data.nowPlaying && data.nowPlaying.track) {
       studioAutodjTrack.textContent = isPlaying
         ? `${data.nowPlaying.track.title} — ${data.nowPlaying.track.artist}`
         : `Pausado: ${data.nowPlaying.track.title}`;
+    } else if (totalTracks > 0 && selectedCount === 0) {
+      studioAutodjTrack.textContent = "Nenhuma música marcada na seleção abaixo";
     } else {
       studioAutodjTrack.textContent = "Nenhuma música no banco ainda";
     }
 
-    const totalTracks = (data.tracks || []).length;
     studioStorageLabel.textContent =
       totalTracks > 0
         ? `${totalTracks} música(s) no banco • ${formatBytes(data.totalStorageBytes)} usados de 450 MB grátis`
         : "Envie arquivos MP3, M4A, OGG ou WAV (até 25 MB por música).";
+
+    if (totalTracks > 0) {
+      studioPlaylistToolbar.classList.remove("hidden");
+      studioPlaylistSummary.textContent =
+        selectedCount === 1
+          ? `1 de ${totalTracks} selecionada para tocar direto`
+          : `${selectedCount} de ${totalTracks} selecionadas para tocar direto`;
+      studioPlaySelectedBtn.disabled = selectedCount === 0;
+    } else {
+      studioPlaylistToolbar.classList.add("hidden");
+    }
 
     studioTracksList.innerHTML = "";
     if (totalTracks === 0) {
@@ -1845,16 +1949,44 @@
     }
 
     const currentId = data.nowPlaying?.track?.id || null;
-    for (const track of data.tracks) {
+    tracks.forEach((track, idx) => {
+      const inRotation = track.inRotation !== false;
       const row = document.createElement("div");
-      row.className = "admin-row";
+      row.className = `admin-row${inRotation ? "" : " is-excluded"}`;
+
+      const left = document.createElement("div");
+      left.className = "track-row-left";
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "track-checkbox";
+      checkbox.checked = inRotation;
+      checkbox.title = inRotation ? "Remover da seleção contínua" : "Incluir na seleção contínua";
+      checkbox.setAttribute("aria-label", `Selecionar ${track.title} para tocar direto`);
+      checkbox.addEventListener("change", async () => {
+        checkbox.disabled = true;
+        try {
+          const updated = await apiFetch(`/api/admin/studio/tracks/${encodeURIComponent(track.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ inRotation: checkbox.checked }),
+          });
+          renderStudioAdmin(updated);
+          if (state.isPlaying && getCurrentStation()?.isStudio) {
+            syncStudioPlayback().catch(() => {});
+          }
+        } catch (err) {
+          checkbox.checked = !checkbox.checked;
+          checkbox.disabled = false;
+          showToast(err.message);
+        }
+      });
 
       const info = document.createElement("div");
       info.className = "admin-row-info";
 
       const title = document.createElement("div");
       title.className = "admin-row-title";
-      title.textContent = track.title;
+      title.textContent = `${idx + 1}. ${track.title}`;
 
       if (track.id === currentId && isPlaying) {
         const badge = document.createElement("span");
@@ -1868,9 +2000,30 @@
       sub.textContent = `${track.artist} • ${formatDuration(track.durationSec)} • ${formatBytes(track.fileSize)}`;
 
       info.append(title, sub);
+      left.append(checkbox, info);
 
       const actions = document.createElement("div");
       actions.className = "admin-row-actions";
+
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "btn btn-sm btn-ghost btn-order";
+      upBtn.textContent = "↑";
+      upBtn.title = "Subir na ordem";
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener("click", () =>
+        sendStudioPlaylist({ action: "move", trackId: track.id, direction: "up" }),
+      );
+
+      const downBtn = document.createElement("button");
+      downBtn.type = "button";
+      downBtn.className = "btn btn-sm btn-ghost btn-order";
+      downBtn.textContent = "↓";
+      downBtn.title = "Descer na ordem";
+      downBtn.disabled = idx === tracks.length - 1;
+      downBtn.addEventListener("click", () =>
+        sendStudioPlaylist({ action: "move", trackId: track.id, direction: "down" }),
+      );
 
       const playNowBtn = document.createElement("button");
       playNowBtn.type = "button";
@@ -1961,10 +2114,10 @@
         }
       });
 
-      actions.append(playNowBtn, editBtn, delBtn);
-      row.append(info, actions);
+      actions.append(upBtn, downBtn, playNowBtn, editBtn, delBtn);
+      row.append(left, actions);
       studioTracksList.append(row);
-    }
+    });
   }
 
   async function refreshStudioAdmin() {
@@ -1972,6 +2125,22 @@
     try {
       const data = await apiFetch("/api/studio/state");
       renderStudioAdmin(data);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function sendStudioPlaylist(payload, toastMessage) {
+    try {
+      const updated = await apiFetch("/api/admin/studio/playlist", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      renderStudioAdmin(updated);
+      if (state.isPlaying && getCurrentStation()?.isStudio) {
+        syncStudioPlayback().catch(() => {});
+      }
+      if (toastMessage) showToast(toastMessage);
     } catch (err) {
       showToast(err.message);
     }
@@ -2017,9 +2186,19 @@
         onMicLevel: (lvl) => {
           studioMicMeterFill.style.width = `${lvl}%`;
         },
+        onPacketsSent: (packets) => {
+          hostPacketsSent = packets;
+          if (packets === 1 || packets % 5 === 0) {
+            renderHostBoothStatus(true);
+          }
+        },
         onListenersCount: (count) => {
+          hostLiveListeners = count;
           studioLiveListeners.textContent =
             count === 1 ? "1 ouvindo agora" : `${count} ouvindo agora`;
+          if (hostBroadcaster && hostBroadcaster.isLive) {
+            renderHostBoothStatus(true);
+          }
         },
       });
     }
@@ -2028,7 +2207,9 @@
     try {
       const hostName = studioCfgHost.value.trim() || state.user?.name || "Paulo";
       const duckLevel = Number(studioDuckSlider.value) / 100;
-      await hostBroadcaster.start({ hostName, duckLevel });
+      const monitorEnabled = Boolean(studioMonitorToggle && studioMonitorToggle.checked);
+      hostPacketsSent = 0;
+      await hostBroadcaster.start({ hostName, duckLevel, monitorEnabled });
       showToast("Você está AO VIVO no microfone!");
     } catch (err) {
       showToast(err.message || "Permita o acesso ao microfone para entrar ao vivo.");
@@ -2037,6 +2218,27 @@
       studioMicToggleBtn.disabled = false;
     }
   });
+
+  if (studioMonitorToggle) {
+    studioMonitorToggle.addEventListener("change", () => {
+      if (hostBroadcaster && hostBroadcaster.isLive) {
+        hostBroadcaster.setMonitorEnabled(studioMonitorToggle.checked);
+      }
+    });
+  }
+
+  studioPlaySelectedBtn.addEventListener("click", () =>
+    sendStudioPlaylist({ action: "play_selected" }, "Tocando sua seleção de músicas direto!"),
+  );
+  studioShuffleBtn.addEventListener("click", () =>
+    sendStudioPlaylist({ action: "shuffle" }, "Ordem das músicas embaralhada!"),
+  );
+  studioSelectAllBtn.addEventListener("click", () =>
+    sendStudioPlaylist({ action: "select_all" }, "Todas as músicas selecionadas para tocar direto."),
+  );
+  studioSelectNoneBtn.addEventListener("click", () =>
+    sendStudioPlaylist({ action: "select_none" }, "Seleção limpa. Marque as músicas que deseja tocar."),
+  );
 
   studioDuckSlider.addEventListener("input", () => {
     const pct = Number(studioDuckSlider.value);
