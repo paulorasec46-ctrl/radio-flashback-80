@@ -914,9 +914,9 @@ export async function handleStudioRoute(
     if (!body) return jsonResponse({ error: "Dados inválidos." }, 400);
 
     const name = (body.name ?? "").trim().slice(0, 60);
-    const durationSec =
+    const rawDuration =
       typeof body.durationSec === "number" && Number.isFinite(body.durationSec) && body.durationSec >= 0.5
-        ? Math.min(body.durationSec, 120)
+        ? body.durationSec
         : 6;
     const mimeType = (body.mimeType ?? "audio/wav").trim().toLowerCase();
     const fileSize = Math.floor(Number(body.fileSize ?? 0));
@@ -928,17 +928,36 @@ export async function handleStudioRoute(
     if (!ALLOWED_MIME_PREFIXES.some((p) => mimeType.startsWith(p))) {
       return jsonResponse({ error: "Formato não suportado. Use WAV, MP3, M4A ou OGG." }, 400);
     }
+    if (rawDuration > 45 || fileSize > 2_500_000) {
+      return jsonResponse(
+        {
+          error:
+            "Esse áudio parece uma música inteira (vinhetas têm limite de 45s / 2,5 MB). Use o botão “+ Enviar músicas” no Banco de Músicas acima!",
+        },
+        400,
+      );
+    }
+    const durationSec = Math.min(rawDuration, 45);
     if (fileSize <= 0 || fileSize > MAX_JINGLE_BYTES) {
-      return jsonResponse({ error: "Tamanho máximo por vinheta: 6 MB." }, 400);
+      return jsonResponse({ error: "Tamanho inválido para a vinheta." }, 400);
     }
     const expectedChunks = Math.ceil(fileSize / STUDIO_CHUNK_SIZE);
-    if (chunkCount !== expectedChunks || chunkCount > 30) {
+    if (chunkCount !== expectedChunks || chunkCount > 12) {
       return jsonResponse({ error: "Contagem de partes inválida para a vinheta." }, 400);
     }
 
     await env.DB.prepare(
       "DELETE FROM studio_jingles WHERE is_ready = 0 AND created_at < datetime('now', '-1 hour')",
     ).run();
+
+    const dupJingle = await env.DB.prepare(
+      "SELECT id FROM studio_jingles WHERE is_ready = 1 AND lower(trim(name)) = lower(trim(?1)) LIMIT 1",
+    )
+      .bind(name)
+      .first<{ id: string }>();
+    if (dupJingle) {
+      return jsonResponse({ error: `Já existe uma vinheta chamada "${name}".` }, 409);
+    }
 
     const jingleId = crypto.randomUUID();
     await env.DB.prepare(
