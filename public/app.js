@@ -560,7 +560,27 @@
     }
   }
 
+  const isExclusiveMode =
+    window.location.pathname.startsWith("/ao-vivo") ||
+    new URLSearchParams(window.location.search).get("exclusivo") === "1";
+  const stationsSectionEl = document.getElementById("stations-section");
+  const adminQuickBar = document.getElementById("admin-quick-bar");
+  const quickStudioBtn = document.getElementById("quick-studio-btn");
+  const quickUploadBtn = document.getElementById("quick-upload-btn");
+  const quickAdminBtn = document.getElementById("quick-admin-btn");
+
+  if (isExclusiveMode) {
+    if (stationsSectionEl) stationsSectionEl.classList.add("hidden");
+    if (prevStationBtn) prevStationBtn.classList.add("hidden");
+    if (nextStationBtn) nextStationBtn.classList.add("hidden");
+    if (favoriteCurrentBtn) favoriteCurrentBtn.classList.add("hidden");
+  }
+
   function renderAccountArea() {
+    if (adminQuickBar) {
+      adminQuickBar.classList.toggle("hidden", !(state.user && state.user.isAdmin));
+    }
+
     if (state.user) {
       const initial = (state.user.name || "?").trim().charAt(0).toUpperCase();
       accountArea.innerHTML = "";
@@ -1487,14 +1507,27 @@
     state.stations = data.stations || [];
     state.favorites = new Set(data.favorites || []);
 
-    const preferredId =
-      state.currentStationId ||
-      data.lastStationId ||
-      localStorage.getItem("rf80_last_station") ||
-      state.stations[0]?.id;
+    if (isExclusiveMode) {
+      const studioSt = state.stations.find((s) => s.isStudio || s.id === "studio-live");
+      if (studioSt) {
+        state.currentStationId = studioSt.id;
+        appBrandName = studioSt.name;
+        if (brandTitleEl) brandTitleEl.textContent = studioSt.name;
+        if (brandSubtitleEl) brandSubtitleEl.textContent = `${studioSt.frequency} • Transmissão Ao Vivo 24h`;
+        document.title = `${studioSt.name} — Ao Vivo 24h`;
+      } else {
+        state.currentStationId = state.stations[0]?.id || null;
+      }
+    } else {
+      const preferredId =
+        state.currentStationId ||
+        data.lastStationId ||
+        localStorage.getItem("rf80_last_station") ||
+        state.stations[0]?.id;
 
-    const validPreferred = state.stations.some((s) => s.id === preferredId);
-    state.currentStationId = validPreferred ? preferredId : state.stations[0]?.id || null;
+      const validPreferred = state.stations.some((s) => s.id === preferredId);
+      state.currentStationId = validPreferred ? preferredId : state.stations[0]?.id || null;
+    }
 
     renderReceiver();
     renderStations();
@@ -2740,6 +2773,26 @@
       adminStationError.classList.remove("hidden");
     }
   });
+
+  if (quickStudioBtn) {
+    quickStudioBtn.addEventListener("click", () => openAdminModal());
+  }
+  if (quickAdminBtn) {
+    quickAdminBtn.addEventListener("click", () => {
+      openAdminModal();
+      setAdminTab("stations");
+    });
+  }
+  if (quickUploadBtn) {
+    quickUploadBtn.addEventListener("click", () => {
+      openAdminModal();
+      setAdminTab("studio");
+      setTimeout(() => {
+        const lib = document.querySelector(".studio-library");
+        if (lib) lib.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 120);
+    });
+  }
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
