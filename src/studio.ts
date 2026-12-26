@@ -3,22 +3,17 @@ import type { RadioStation } from "./stations";
 
 export const STUDIO_STATION_ID = "studio-live";
 export const STUDIO_CHUNK_SIZE = 256 * 1024; // 256 KB per D1 BLOB chunk
-const SHARD_SAFE_LIMIT_BYTES = 400 * 1024 * 1024; // 400 MB safe cap per 500 MB free D1 shard
+const SHARD_SAFE_LIMIT_BYTES = 370 * 1024 * 1024; // 370 MB safe cap per 500 MB free D1 shard (leaves SQLite overhead headroom)
 const MEDIA_SHARD_COUNT = 8; // MEDIA_DB_1 .. MEDIA_DB_8
 const CHUNK_FETCH_BATCH = 4; // Read 4 chunks (1 MB) per SQL query to stay well under Workers Free 50-query cap
-const MAX_TRACK_BYTES = 25 * 1024 * 1024; // 25 MB max per track
+const MAX_TRACK_BYTES = 35 * 1024 * 1024; // 35 MB max per track (supports 12" Extended / Suite mixes)
 const MAX_JINGLE_BYTES = 6 * 1024 * 1024; // 6 MB max per jingle
 const ALLOWED_MIME_PREFIXES = [
-  "audio/mpeg",
-  "audio/mp3",
-  "audio/mp4",
-  "audio/x-m4a",
-  "audio/aac",
-  "audio/ogg",
-  "audio/wav",
-  "audio/x-wav",
-  "audio/wave",
-  "audio/webm",
+  "audio/",
+  "video/mp4",
+  "video/webm",
+  "application/ogg",
+  "application/octet-stream",
 ];
 
 function getMediaShardDb(env: Env, shard: number): D1Database {
@@ -653,33 +648,44 @@ export async function handleStudioRoute(
       typeof body.durationSec === "number" && Number.isFinite(body.durationSec) && body.durationSec >= 2
         ? Math.min(body.durationSec, 7200)
         : 180;
-    const mimeType = (body.mimeType ?? "audio/mpeg").trim().toLowerCase();
+    const rawMime = (body.mimeType ?? "audio/mpeg").trim().toLowerCase();
+    const mimeType =
+      rawMime === "application/octet-stream" || !rawMime
+        ? "audio/mpeg"
+        : rawMime === "video/mp4"
+          ? "audio/mp4"
+          : rawMime === "video/webm"
+            ? "audio/webm"
+            : rawMime;
     const fileSize = Math.floor(Number(body.fileSize ?? 0));
     const chunkCount = Math.floor(Number(body.chunkCount ?? 0));
 
     if (title.length < 1) {
       return jsonResponse({ error: "Informe o nome da música." }, 400);
     }
-    if (!ALLOWED_MIME_PREFIXES.some((p) => mimeType.startsWith(p))) {
-      return jsonResponse({ error: "Formato não suportado. Envie arquivos MP3, M4A, AAC, OGG ou WAV." }, 400);
+    if (!ALLOWED_MIME_PREFIXES.some((p) => rawMime === "" || rawMime.startsWith(p))) {
+      return jsonResponse(
+        { error: "Formato não suportado. Envie arquivos MP3, M4A, AAC, OGG, FLAC ou WAV." },
+        400,
+      );
     }
     if (fileSize <= 0 || fileSize > MAX_TRACK_BYTES) {
-      return jsonResponse({ error: "Tamanho máximo por música: 25 MB." }, 400);
+      return jsonResponse({ error: "Tamanho máximo por música: 35 MB." }, 400);
     }
     const expectedChunks = Math.ceil(fileSize / STUDIO_CHUNK_SIZE);
-    if (chunkCount !== expectedChunks || chunkCount > 110) {
+    if (chunkCount !== expectedChunks || chunkCount > 150) {
       return jsonResponse({ error: "Contagem de partes inválida para este arquivo." }, 400);
     }
 
     const staleRows = await env.DB.prepare(
-      "SELECT id, storage_shard FROM studio_tracks WHERE is_ready = 0 AND created_at < datetime('now', '-1 hour')",
+      "SELECT id, storage_shard FROM studio_tracks WHERE is_ready = 0 AND created_at < datetime('now', '-15 minutes')",
     ).all<{ id: string; storage_shard: number }>();
     for (const stale of staleRows.results ?? []) {
       const shardDb = getMediaShardDb(env, stale.storage_shard || 0);
       await shardDb.prepare("DELETE FROM studio_track_chunks WHERE track_id = ?1").bind(stale.id).run();
     }
     await env.DB.prepare(
-      "DELETE FROM studio_tracks WHERE is_ready = 0 AND created_at < datetime('now', '-1 hour')",
+      "DELETE FROM studio_tracks WHERE is_ready = 0 AND created_at < datetime('now', '-15 minutes')",
     ).run();
 
     const normalizeTrackTitle = (raw: string): string =>
@@ -691,12 +697,13 @@ export async function handleStudioRoute(
         .trim()
         .toLowerCase();
 
-    const existingRows = await env.DB.prepare(
-      "SELECT id, title, file_size, storage_shard FROM studio_tracks WHERE is_ready = 1",
-    ).all<{ id: string; title: string; file_size: number; storage_shard: number }>();
+    const allTrackRows = await env.DB.prepare(
+      "SELECT id, title, file_size, storage_shard, is_ready FROM studio_tracks",
+    ).all<{ id: string; title: string; file_size: number; storage_shard: number; is_ready: number }>();
 
+    const readyRows = (allTrackRows.results ?? []).filter((r) => r.is_ready === 1);
     const normalizedNew = normalizeTrackTitle(title);
-    const duplicate = (existingRows.results ?? []).find((row) => {
+    const duplicate = readyRows.find((row) => {
       if (fileSize >= 100_000 && row.file_size === fileSize) return true;
       return normalizedNew.length >= 2 && normalizeTrackTitle(row.title) === normalizedNew;
     });
@@ -712,9 +719,9 @@ export async function handleStudioRoute(
       );
     }
 
-    // Pick the first dedicated media shard (1..8) with room under 400 MB
+    // Pick the first dedicated media shard (1..8) with room under 370 MB (accounting for both ready and in-flight tracks)
     const shardUsage = new Map<number, number>();
-    for (const row of existingRows.results ?? []) {
+    for (const row of allTrackRows.results ?? []) {
       const s = row.storage_shard || 0;
       shardUsage.set(s, (shardUsage.get(s) ?? 0) + (row.file_size || 0));
     }
@@ -729,7 +736,7 @@ export async function handleStudioRoute(
       return jsonResponse(
         {
           error:
-            "Espaço gratuito de 3,4 GB cheio! Para passar de 500–2.000 músicas, ative o Cloudflare R2 (10 GB grátis).",
+            "Espaço gratuito de 3,2 GB cheio! Para passar de 500–2.000 músicas, ative o Cloudflare R2 (10 GB grátis).",
         },
         507,
       );
@@ -779,10 +786,18 @@ export async function handleStudioRoute(
     }
 
     const chunkDb = getMediaShardDb(env, track.storage_shard || 0);
-    await chunkDb
-      .prepare("INSERT OR REPLACE INTO studio_track_chunks (track_id, chunk_index, data) VALUES (?1, ?2, ?3)")
-      .bind(trackId, chunkIndex, new Uint8Array(buf))
-      .run();
+    try {
+      await chunkDb
+        .prepare("INSERT OR REPLACE INTO studio_track_chunks (track_id, chunk_index, data) VALUES (?1, ?2, ?3)")
+        .bind(trackId, chunkIndex, new Uint8Array(buf))
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/full|quota|exceeded|storage/i.test(msg)) {
+        return jsonResponse({ error: "Banco de armazenamento cheio temporariamente. Tente novamente." }, 507);
+      }
+      return jsonResponse({ error: "Falha momentânea ao gravar parte da música. Tentando novamente..." }, 503);
+    }
 
     return jsonResponse({ ok: true, chunkIndex });
   }

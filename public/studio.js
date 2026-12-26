@@ -907,27 +907,83 @@
     });
   }
 
+  function inferAudioMimeType(file) {
+    const raw = (file.type || "").trim().toLowerCase();
+    if (raw && raw.startsWith("audio/")) return raw;
+    const ext = (file.name || "").split(".").pop()?.toLowerCase() || "";
+    const byExt = {
+      mp3: "audio/mpeg",
+      m4a: "audio/mp4",
+      aac: "audio/aac",
+      ogg: "audio/ogg",
+      opus: "audio/ogg",
+      wav: "audio/wav",
+      flac: "audio/flac",
+      webm: "audio/webm",
+      wma: "audio/x-ms-wma",
+    };
+    return byExt[ext] || (raw === "video/mp4" ? "audio/mp4" : "audio/mpeg");
+  }
+
+  async function fetchWithRetry(url, options, maxRetries = 4, onRetry) {
+    let lastError = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 30000);
+      try {
+        const res = await fetch(url, { ...options, signal: controller.signal });
+        clearTimeout(timeoutId);
+        // Retry on transient server/rate-limit errors; return immediately on 2xx or permanent 4xx (e.g. 400/409)
+        if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)) {
+          return res;
+        }
+        const errBody = await res.json().catch(() => ({}));
+        lastError = new Error(errBody.error || `Servidor ocupado (HTTP ${res.status}).`);
+        if (attempt === maxRetries) {
+          throw lastError;
+        }
+      } catch (err) {
+        clearTimeout(timeoutId);
+        lastError =
+          err && err.name === "AbortError"
+            ? new Error("Conexão lenta ao enviar parte da música (tempo esgotado).")
+            : err;
+        if (attempt === maxRetries) {
+          throw lastError;
+        }
+      }
+      const delayMs = [700, 1500, 3000, 5000][attempt] || 5000;
+      if (onRetry) onRetry(attempt + 1, maxRetries);
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+    throw lastError || new Error("Falha de rede durante o envio.");
+  }
+
   async function uploadTrackInChunks(file, customMeta, onProgress) {
     const inferred = parseFilenameMeta(file.name);
     const title = (customMeta?.title || inferred.title).trim();
     const artist = (customMeta?.artist || inferred.artist).trim();
     const durationSec = await detectAudioDuration(file);
-    const mimeType = file.type || "audio/mpeg";
+    const mimeType = inferAudioMimeType(file);
     const chunkCount = Math.ceil(file.size / CHUNK_SIZE);
 
-    const initRes = await fetch("/api/admin/studio/tracks/init", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title,
-        artist,
-        durationSec,
-        mimeType,
-        fileSize: file.size,
-        chunkCount,
-      }),
-    });
+    const initRes = await fetchWithRetry(
+      "/api/admin/studio/tracks/init",
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          artist,
+          durationSec,
+          mimeType,
+          fileSize: file.size,
+          chunkCount,
+        }),
+      },
+      3,
+    );
 
     const initData = await initRes.json().catch(() => ({}));
     if (!initRes.ok) {
@@ -939,40 +995,62 @@
     }
 
     const trackId = initData.trackId;
-    for (let i = 0; i < chunkCount; i++) {
-      const start = i * CHUNK_SIZE;
-      const end = Math.min(file.size, start + CHUNK_SIZE);
-      const slice = file.slice(start, end);
-      const buf = await slice.arrayBuffer();
+    try {
+      for (let i = 0; i < chunkCount; i++) {
+        const start = i * CHUNK_SIZE;
+        const end = Math.min(file.size, start + CHUNK_SIZE);
+        const slice = file.slice(start, end);
+        const buf = await slice.arrayBuffer();
 
-      const chunkRes = await fetch(
-        `/api/admin/studio/tracks/${encodeURIComponent(trackId)}/chunk/${i}`,
+        const chunkRes = await fetchWithRetry(
+          `/api/admin/studio/tracks/${encodeURIComponent(trackId)}/chunk/${i}`,
+          {
+            method: "PUT",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/octet-stream" },
+            body: buf,
+          },
+          4,
+          (attempt, max) => {
+            if (onProgress) {
+              onProgress(
+                Math.round((i / chunkCount) * 100),
+                `${title} (reconectando ${attempt}/${max}...)`,
+              );
+            }
+          },
+        );
+        if (!chunkRes.ok) {
+          const err = await chunkRes.json().catch(() => ({}));
+          throw new Error(err.error || `Erro ao enviar parte ${i + 1} de ${chunkCount}.`);
+        }
+
+        if (onProgress) {
+          onProgress(Math.round(((i + 1) / chunkCount) * 100), title);
+        }
+      }
+
+      const finRes = await fetchWithRetry(
+        `/api/admin/studio/tracks/${encodeURIComponent(trackId)}/finalize`,
         {
-          method: "PUT",
+          method: "POST",
           credentials: "same-origin",
-          headers: { "Content-Type": "application/octet-stream" },
-          body: buf,
         },
+        3,
       );
-      if (!chunkRes.ok) {
-        const err = await chunkRes.json().catch(() => ({}));
-        throw new Error(err.error || `Erro ao enviar parte ${i + 1} de ${chunkCount}.`);
+      const finData = await finRes.json().catch(() => ({}));
+      if (!finRes.ok) {
+        throw new Error(finData.error || "Não foi possível concluir o envio da música.");
       }
-
-      if (onProgress) {
-        onProgress(Math.round(((i + 1) / chunkCount) * 100), title);
-      }
+      return finData.track;
+    } catch (err) {
+      // Clean up abandoned partial upload on the server so it never wastes shard space
+      fetch(`/api/admin/studio/tracks/${encodeURIComponent(trackId)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      }).catch(() => {});
+      throw err;
     }
-
-    const finRes = await fetch(`/api/admin/studio/tracks/${encodeURIComponent(trackId)}/finalize`, {
-      method: "POST",
-      credentials: "same-origin",
-    });
-    const finData = await finRes.json().catch(() => ({}));
-    if (!finRes.ok) {
-      throw new Error(finData.error || "Não foi possível concluir o envio da música.");
-    }
-    return finData.track;
   }
 
   class JingleMicRecorder {
