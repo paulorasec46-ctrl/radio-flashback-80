@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20261226f" />
+  <link rel="stylesheet" href="./styles.css?v=20261226i" />
 </head>
 <body>
   <div class="app-shell">
@@ -464,12 +464,12 @@
             <div class="studio-library-header">
               <div>
                 <h3 class="admin-section-title" style="margin-bottom:2px">Banco de Músicas da Minha Rádio</h3>
-                <p class="admin-row-sub" id="studio-storage-label">Envie arquivos MP3, M4A, OGG ou WAV (até 25 MB por música).</p>
+                <p class="admin-row-sub" id="studio-storage-label">Envie arquivos MP3, M4A, AAC, OGG, FLAC ou WAV (até 35 MB por música).</p>
               </div>
               <label class="btn btn-primary btn-sm upload-label-btn" for="studio-upload-input">
                 + Enviar músicas
               </label>
-              <input type="file" id="studio-upload-input" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav" multiple class="sr-only" />
+              <input type="file" id="studio-upload-input" accept="audio/*,.mp3,.m4a,.aac,.ogg,.opus,.wav,.flac,.webm" multiple class="sr-only" />
             </div>
 
             <div class="upload-progress-box hidden" id="studio-upload-progress">
@@ -477,6 +477,14 @@
               <div class="upload-progress-track">
                 <div class="upload-progress-bar" id="studio-upload-progress-bar"></div>
               </div>
+            </div>
+
+            <div class="upload-report-box hidden" id="studio-upload-report">
+              <div class="upload-report-header">
+                <strong id="studio-upload-report-summary"></strong>
+                <button type="button" class="btn btn-sm btn-ghost" id="studio-upload-report-close">Fechar</button>
+              </div>
+              <ul class="upload-report-list" id="studio-upload-report-list"></ul>
             </div>
 
             <div class="studio-playlist-toolbar hidden" id="studio-playlist-toolbar">
@@ -636,7 +644,7 @@
   <!-- Subtle Toast Notification -->
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="./studio.js?v=20261226h" defer></script>
-  <script src="./app.js?v=20261226h" defer></script>
+  <script src="./studio.js?v=20261226i" defer></script>
+  <script src="./app.js?v=20261226i" defer></script>
 </body>
 </html>

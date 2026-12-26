@@ -2014,6 +2014,10 @@
   const studioUploadProgress = document.getElementById("studio-upload-progress");
   const studioUploadProgressText = document.getElementById("studio-upload-progress-text");
   const studioUploadProgressBar = document.getElementById("studio-upload-progress-bar");
+  const studioUploadReport = document.getElementById("studio-upload-report");
+  const studioUploadReportSummary = document.getElementById("studio-upload-report-summary");
+  const studioUploadReportList = document.getElementById("studio-upload-report-list");
+  const studioUploadReportClose = document.getElementById("studio-upload-report-close");
   const studioFxToggle = document.getElementById("studio-fx-toggle");
   const studioMonitorToggle = document.getElementById("studio-monitor-toggle");
   const studioPlaylistToolbar = document.getElementById("studio-playlist-toolbar");
@@ -2601,6 +2605,12 @@
     sendStudioControl(isPlaying ? "pause" : "play");
   });
 
+  if (studioUploadReportClose && studioUploadReport) {
+    studioUploadReportClose.addEventListener("click", () => {
+      studioUploadReport.classList.add("hidden");
+    });
+  }
+
   studioUploadInput.addEventListener("change", async () => {
     const files = Array.from(studioUploadInput.files || []);
     studioUploadInput.value = "";
@@ -2610,51 +2620,98 @@
       return;
     }
 
+    if (studioUploadReport) {
+      studioUploadReport.classList.add("hidden");
+      if (studioUploadReportList) studioUploadReportList.innerHTML = "";
+    }
     studioUploadProgress.classList.remove("hidden");
-    let uploadedCount = 0;
-    let duplicateCount = 0;
 
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      studioUploadProgressText.textContent = `Preparando "${file.name}" (${i + 1}/${files.length})...`;
-      studioUploadProgressBar.style.width = "5%";
-      try {
-        await window.RF80Studio.uploadTrackInChunks(file, null, (pct, title) => {
-          studioUploadProgressText.textContent = `Enviando "${title}" (${i + 1}/${files.length}) — ${pct}%`;
-          studioUploadProgressBar.style.width = `${pct}%`;
-        });
-        uploadedCount++;
-      } catch (err) {
-        if (err && err.isDuplicate) {
-          duplicateCount++;
-          studioUploadProgressText.textContent = `Duplicada recusada: "${file.name}" (${i + 1}/${files.length})`;
-        } else {
-          showToast(`Erro em "${file.name}": ${err.message}`);
-        }
+    // Keep mobile screen awake while uploading large batches so Android does not freeze the network
+    let wakeLock = null;
+    try {
+      if (navigator.wakeLock && typeof navigator.wakeLock.request === "function") {
+        wakeLock = await navigator.wakeLock.request("screen");
       }
+    } catch {
+      wakeLock = null;
     }
 
-    studioUploadProgress.classList.add("hidden");
-    studioUploadProgressBar.style.width = "0%";
+    let uploadedCount = 0;
+    let duplicateCount = 0;
+    let failedCount = 0;
+    const skippedItems = [];
 
-    if (uploadedCount > 0 && duplicateCount > 0) {
-      showToast(
-        `${uploadedCount} música(s) adicionada(s)! ${duplicateCount} duplicada(s) foi/foram recusada(s).`,
-      );
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        studioUploadProgressText.textContent = `Preparando "${file.name}" (${i + 1}/${files.length})...`;
+        studioUploadProgressBar.style.width = "5%";
+        try {
+          await window.RF80Studio.uploadTrackInChunks(file, null, (pct, title) => {
+            studioUploadProgressText.textContent = `Enviando "${title}" (${i + 1}/${files.length}) — ${pct}%`;
+            studioUploadProgressBar.style.width = `${pct}%`;
+          });
+          uploadedCount++;
+          // Refresh the visible track list every 10 uploaded songs so huge batches update live
+          if (uploadedCount % 10 === 0 && i + 1 < files.length) {
+            refreshStudioAdmin().catch(() => {});
+          }
+        } catch (err) {
+          if (err && err.isDuplicate) {
+            duplicateCount++;
+            skippedItems.push({
+              name: file.name,
+              reason: "Já existe no banco da rádio (duplicada)",
+              isError: false,
+            });
+            studioUploadProgressText.textContent = `Duplicada recusada: "${file.name}" (${i + 1}/${files.length})`;
+          } else {
+            failedCount++;
+            const reason = (err && err.message) || "Erro de conexão durante o envio";
+            skippedItems.push({
+              name: file.name,
+              reason,
+              isError: true,
+            });
+            studioUploadProgressText.textContent = `Falha em "${file.name}" (${i + 1}/${files.length}): ${reason}`;
+          }
+        }
+      }
+    } finally {
+      if (wakeLock) {
+        try {
+          await wakeLock.release();
+        } catch {
+          // ignore
+        }
+      }
+      studioUploadProgress.classList.add("hidden");
+      studioUploadProgressBar.style.width = "0%";
+    }
+
+    const parts = [];
+    if (uploadedCount > 0) parts.push(`${uploadedCount} adicionada(s)`);
+    if (duplicateCount > 0) parts.push(`${duplicateCount} duplicada(s)`);
+    if (failedCount > 0) parts.push(`${failedCount} com erro`);
+    const summaryText = parts.length > 0 ? `Resultado do envio: ${parts.join(" • ")}.` : "Envio concluído.";
+
+    if (skippedItems.length > 0 && studioUploadReport && studioUploadReportSummary && studioUploadReportList) {
+      studioUploadReportSummary.textContent = summaryText;
+      studioUploadReportList.innerHTML = "";
+      for (const item of skippedItems) {
+        const li = document.createElement("li");
+        if (item.isError) li.className = "is-error";
+        li.textContent = `${item.name} — ${item.reason}`;
+        studioUploadReportList.append(li);
+      }
+      studioUploadReport.classList.remove("hidden");
+    }
+
+    if (uploadedCount > 0) {
+      showToast(summaryText);
       await Promise.all([refreshStudioAdmin(), loadStations()]);
-    } else if (uploadedCount > 0) {
-      showToast(
-        uploadedCount === 1
-          ? "Música adicionada ao banco da sua rádio!"
-          : `${uploadedCount} músicas adicionadas ao banco da sua rádio!`,
-      );
-      await Promise.all([refreshStudioAdmin(), loadStations()]);
-    } else if (duplicateCount > 0) {
-      showToast(
-        duplicateCount === 1
-          ? "Música duplicada recusada: ela já existe no banco da rádio."
-          : `${duplicateCount} músicas duplicadas recusadas: já existem no banco da rádio.`,
-      );
+    } else if (duplicateCount > 0 || failedCount > 0) {
+      showToast(summaryText);
     }
   });
 
