@@ -35,12 +35,80 @@
     return result;
   }
 
+  function unlockAudioContext(audioCtx) {
+    if (!audioCtx) return;
+    try {
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      const silentBuf = audioCtx.createBuffer(1, 1, 22050);
+      const src = audioCtx.createBufferSource();
+      src.buffer = silentBuf;
+      src.connect(audioCtx.destination);
+      src.start(0);
+    } catch {
+      // ignore unlock errors
+    }
+  }
+
   function makeWsUrl(role) {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     return `${proto}//${window.location.host}/api/studio/ws?role=${encodeURIComponent(role)}`;
   }
 
-  // Listener-side WebSocket + Web Audio live voice receiver
+  function encodeWavBlob(int16Samples, sampleRate) {
+    const dataLength = int16Samples.length * 2;
+    const buffer = new ArrayBuffer(44 + dataLength);
+    const view = new DataView(buffer);
+
+    function writeStr(offset, str) {
+      for (let i = 0; i < str.length; i++) {
+        view.setUint8(offset + i, str.charCodeAt(i));
+      }
+    }
+
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + dataLength, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // Mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, dataLength, true);
+
+    let offset = 44;
+    for (let i = 0; i < int16Samples.length; i++) {
+      view.setInt16(offset, int16Samples[i], true);
+      offset += 2;
+    }
+    return new Blob([buffer], { type: "audio/wav" });
+  }
+
+  const MIC_WORKLET_CODE = `
+    class Rf80MicProcessor extends AudioWorkletProcessor {
+      process(inputs, outputs) {
+        const input = inputs[0] && inputs[0][0];
+        if (input && input.length > 0) {
+          const out = outputs[0] && outputs[0][0];
+          if (out) {
+            for (let i = 0; i < input.length; i++) out[i] = input[i];
+          }
+          const copy = new Float32Array(input.length);
+          copy.set(input);
+          this.port.postMessage(copy, [copy.buffer]);
+        }
+        return true;
+      }
+    }
+    registerProcessor("rf80-mic-processor", Rf80MicProcessor);
+  `;
+
+  // Listener-side WebSocket + Dual-Engine (Web Audio + HTML <audio> WAV fallback) voice receiver
   class StudioListenerClient {
     constructor(callbacks) {
       this.callbacks = callbacks || {};
@@ -56,6 +124,13 @@
       this.active = false;
       this.micLive = false;
       this.duckLevel = 0.18;
+      this.framesReceived = 0;
+      this.fallbackChunks = [];
+      this.fallbackSamples = 0;
+      this.fallbackUrls = [];
+      this.fallbackAudio = new Audio();
+      this.fallbackAudio.preload = "auto";
+      this.fallbackPlaying = false;
       this.unlockBound = () => this.ensureAudioContext();
     }
 
@@ -64,7 +139,7 @@
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (AudioCtx) {
           this.audioCtx = new AudioCtx();
-          // Broadcast voice chain: soft compressor + 2.2x voice boost for clear FM speech
+          // Broadcast voice chain: soft compressor + 2.4x voice boost for clear FM speech
           this.compressor = this.audioCtx.createDynamicsCompressor();
           this.compressor.threshold.value = -24;
           this.compressor.knee.value = 18;
@@ -79,8 +154,8 @@
           this.compressor.connect(this.audioCtx.destination);
         }
       }
-      if (this.audioCtx && this.audioCtx.state === "suspended") {
-        this.audioCtx.resume().catch(() => {});
+      if (this.audioCtx && this.audioCtx.state !== "running") {
+        unlockAudioContext(this.audioCtx);
       }
     }
 
@@ -91,15 +166,21 @@
     }
 
     updateGain() {
-      if (!this.voiceGain) return;
-      this.voiceGain.gain.value = this.muted ? 0 : this.volume * 2.2;
+      if (this.voiceGain) {
+        this.voiceGain.gain.value = this.muted ? 0 : this.volume * 2.4;
+      }
+      if (this.fallbackAudio) {
+        this.fallbackAudio.volume = this.muted ? 0 : this.volume;
+      }
     }
 
     connect() {
       this.active = true;
+      this.framesReceived = 0;
       this.ensureAudioContext();
       window.addEventListener("pointerdown", this.unlockBound, { passive: true });
       window.addEventListener("touchstart", this.unlockBound, { passive: true });
+      window.addEventListener("click", this.unlockBound, { passive: true });
       this.openSocket();
     }
 
@@ -145,8 +226,10 @@
           if (this.callbacks.onStudioState) this.callbacks.onStudioState(msg.state);
         } else if (msg.type === "mic_start") {
           this.micLive = true;
+          this.framesReceived = 0;
           this.duckLevel = typeof msg.duckLevel === "number" ? msg.duckLevel : 0.18;
           this.nextPlayTime = 0;
+          this.clearFallbackQueue();
           this.ensureAudioContext();
           if (this.callbacks.onMicChange) {
             this.callbacks.onMicChange(true, msg.hostName || "Locutor", this.duckLevel);
@@ -154,6 +237,7 @@
         } else if (msg.type === "mic_stop") {
           this.micLive = false;
           this.nextPlayTime = 0;
+          this.clearFallbackQueue();
           if (this.callbacks.onMicChange) {
             this.callbacks.onMicChange(false, "", this.duckLevel);
           }
@@ -182,30 +266,108 @@
       });
     }
 
+    clearFallbackQueue() {
+      this.fallbackChunks = [];
+      this.fallbackSamples = 0;
+      for (const u of this.fallbackUrls) {
+        try { URL.revokeObjectURL(u); } catch {}
+      }
+      this.fallbackUrls = [];
+      this.fallbackPlaying = false;
+      try {
+        this.fallbackAudio.pause();
+        this.fallbackAudio.removeAttribute("src");
+      } catch {
+        // ignore
+      }
+    }
+
+    drainFallbackAudio() {
+      if (this.fallbackPlaying || this.fallbackUrls.length === 0) return;
+      const nextUrl = this.fallbackUrls.shift();
+      this.fallbackPlaying = true;
+      this.fallbackAudio.volume = this.muted ? 0 : this.volume;
+      this.fallbackAudio.src = nextUrl;
+      const done = () => {
+        try { URL.revokeObjectURL(nextUrl); } catch {}
+        this.fallbackPlaying = false;
+        this.drainFallbackAudio();
+      };
+      this.fallbackAudio.onended = done;
+      this.fallbackAudio.onerror = done;
+      this.fallbackAudio.play().catch(done);
+    }
+
+    queueFallbackWav(int16) {
+      // Boost Int16 samples slightly for HTML <audio> fallback
+      const boosted = new Int16Array(int16.length);
+      for (let i = 0; i < int16.length; i++) {
+        const v = Math.round(int16[i] * 1.8);
+        boosted[i] = Math.max(-32768, Math.min(32767, v));
+      }
+      this.fallbackChunks.push(boosted);
+      this.fallbackSamples += boosted.length;
+      // Flush every ~550ms (8800 samples @ 16kHz) so playback is smooth
+      if (this.fallbackSamples >= 8800) {
+        const merged = new Int16Array(this.fallbackSamples);
+        let offset = 0;
+        for (const c of this.fallbackChunks) {
+          merged.set(c, offset);
+          offset += c.length;
+        }
+        this.fallbackChunks = [];
+        this.fallbackSamples = 0;
+        const blob = encodeWavBlob(merged, TARGET_SAMPLE_RATE);
+        const url = URL.createObjectURL(blob);
+        if (this.fallbackUrls.length > 4) {
+          const old = this.fallbackUrls.shift();
+          try { URL.revokeObjectURL(old); } catch {}
+        }
+        this.fallbackUrls.push(url);
+        this.drainFallbackAudio();
+      }
+    }
+
     playPcmChunk(arrayBuffer) {
       this.ensureAudioContext();
       const validBytes = arrayBuffer.byteLength - (arrayBuffer.byteLength % 2);
-      if (!this.audioCtx || validBytes < 2) return;
+      if (validBytes < 2) return;
 
+      this.framesReceived++;
       const int16 = new Int16Array(arrayBuffer, 0, validBytes / 2);
-      const float32 = new Float32Array(int16.length);
-      for (let i = 0; i < int16.length; i++) {
-        float32[i] = int16[i] / 32768;
+
+      if (this.callbacks.onVoiceActivity && (this.framesReceived === 1 || this.framesReceived % 10 === 0)) {
+        this.callbacks.onVoiceActivity({
+          framesReceived: this.framesReceived,
+          audioState: this.audioCtx ? this.audioCtx.state : "none",
+        });
       }
 
-      const audioBuffer = this.audioCtx.createBuffer(1, float32.length, TARGET_SAMPLE_RATE);
-      audioBuffer.getChannelData(0).set(float32);
+      // If Web AudioContext is running, use ultra-low-latency Web Audio buffer scheduling
+      if (this.audioCtx && this.audioCtx.state === "running") {
+        const float32 = new Float32Array(int16.length);
+        for (let i = 0; i < int16.length; i++) {
+          float32[i] = int16[i] / 32768;
+        }
 
-      const source = this.audioCtx.createBufferSource();
-      source.buffer = audioBuffer;
-      source.connect(this.voiceGain || this.audioCtx.destination);
+        const audioBuffer = this.audioCtx.createBuffer(1, float32.length, TARGET_SAMPLE_RATE);
+        audioBuffer.getChannelData(0).set(float32);
 
-      const now = this.audioCtx.currentTime;
-      if (this.nextPlayTime < now + 0.02 || this.nextPlayTime > now + 1.0) {
-        this.nextPlayTime = now + 0.14;
+        const source = this.audioCtx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(this.voiceGain || this.audioCtx.destination);
+
+        const now = this.audioCtx.currentTime;
+        if (this.nextPlayTime < now + 0.02 || this.nextPlayTime > now + 1.0) {
+          this.nextPlayTime = now + 0.14;
+        }
+        source.start(this.nextPlayTime);
+        this.nextPlayTime += audioBuffer.duration;
+        return;
       }
-      source.start(this.nextPlayTime);
-      this.nextPlayTime += audioBuffer.duration;
+
+      // Otherwise fall back to WAV Blob over HTML <audio> so mobile browsers still hear the voice!
+      this.queueFallbackWav(int16);
     }
 
     cleanupSocket() {
@@ -225,13 +387,16 @@
       this.active = false;
       this.micLive = false;
       this.nextPlayTime = 0;
+      this.framesReceived = 0;
+      this.clearFallbackQueue();
       window.removeEventListener("pointerdown", this.unlockBound);
       window.removeEventListener("touchstart", this.unlockBound);
+      window.removeEventListener("click", this.unlockBound);
       this.cleanupSocket();
     }
   }
 
-  // Admin-side live microphone broadcaster
+  // Admin-side live microphone broadcaster (AudioWorklet-first + ScriptProcessor fallback)
   class StudioHostBroadcaster {
     constructor(callbacks) {
       this.callbacks = callbacks || {};
@@ -239,15 +404,70 @@
       this.mediaStream = null;
       this.audioCtx = null;
       this.sourceNode = null;
+      this.workletNode = null;
+      this.workletUrl = null;
       this.processorNode = null;
       this.monitorGain = null;
       this.pingInterval = null;
+      this.resumeWatchdog = null;
       this.isLive = false;
       this.duckLevel = 0.18;
       this.monitorEnabled = false;
       this.pcmQueue = [];
       this.queuedSamples = 0;
       this.packetsSent = 0;
+      this.serverAcks = 0;
+      this.deliveredListeners = 0;
+      this.engineName = "AudioWorklet";
+    }
+
+    handleCapturedFloat32(input, sampleRate) {
+      if (!this.isLive || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+
+      // Apply gentle broadcast voice preamp (1.8x) with soft limiter so phone/notebook mics sound loud and clear
+      const boosted = new Float32Array(input.length);
+      let sumSq = 0;
+      for (let i = 0; i < input.length; i++) {
+        const raw = input[i];
+        sumSq += raw * raw;
+        boosted[i] = Math.tanh(raw * 1.8);
+      }
+
+      const rms = Math.sqrt(sumSq / input.length);
+      const level = Math.min(100, Math.round(rms * 420));
+      if (this.callbacks.onMicLevel) {
+        this.callbacks.onMicLevel(level);
+      }
+
+      const pcm16 = downsampleToInt16(boosted, sampleRate, TARGET_SAMPLE_RATE);
+      this.pcmQueue.push(pcm16);
+      this.queuedSamples += pcm16.length;
+
+      // Flush ~200ms frames (3200 samples @ 16kHz = 6.4 KB)
+      if (this.queuedSamples >= 3200) {
+        const merged = new Int16Array(this.queuedSamples);
+        let offset = 0;
+        for (const part of this.pcmQueue) {
+          merged.set(part, offset);
+          offset += part.length;
+        }
+        this.pcmQueue = [];
+        this.queuedSamples = 0;
+        try {
+          this.ws.send(merged.buffer);
+          this.packetsSent++;
+          if (this.callbacks.onPacketsSent) {
+            this.callbacks.onPacketsSent(this.packetsSent, {
+              serverAcks: this.serverAcks,
+              deliveredListeners: this.deliveredListeners,
+              audioState: this.audioCtx ? this.audioCtx.state : "unknown",
+              engine: this.engineName,
+            });
+          }
+        } catch {
+          // ignore transient send error
+        }
+      }
     }
 
     async start({ hostName, duckLevel, monitorEnabled }) {
@@ -255,17 +475,18 @@
       this.duckLevel = typeof duckLevel === "number" ? duckLevel : 0.18;
       this.monitorEnabled = Boolean(monitorEnabled);
       this.packetsSent = 0;
+      this.serverAcks = 0;
+      this.deliveredListeners = 0;
 
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error("Seu navegador não suporta acesso ao microfone neste ambiente.");
       }
 
-      // IMPORTANT: Create and resume AudioContext SYNCHRONOUSLY inside user click gesture
-      // before any await, so Chrome/Android/Safari never keep it suspended!
+      // IMPORTANT: Create and unlock AudioContext SYNCHRONOUSLY inside user click gesture!
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       const audioCtx = new AudioCtx();
       this.audioCtx = audioCtx;
-      audioCtx.resume().catch(() => {});
+      unlockAudioContext(audioCtx);
 
       let stream;
       try {
@@ -274,13 +495,17 @@
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
-            channelCount: 1,
           },
           video: false,
         });
-      } catch (err) {
-        this.stop();
-        throw err;
+      } catch (firstErr) {
+        // Fallback to simplest possible audio constraint on picky Android/USB mics
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        } catch {
+          this.stop();
+          throw firstErr;
+        }
       }
       this.mediaStream = stream;
 
@@ -313,6 +538,17 @@
             this.callbacks.onListenersCount(msg.listenersCount || 0);
           } else if (msg.type === "studio_state" && msg.state && this.callbacks.onListenersCount) {
             this.callbacks.onListenersCount(msg.state.listenersCount || 0);
+          } else if (msg.type === "voice_ack") {
+            this.serverAcks++;
+            this.deliveredListeners = msg.delivered || 0;
+            if (this.callbacks.onPacketsSent && (this.serverAcks === 1 || this.serverAcks % 5 === 0)) {
+              this.callbacks.onPacketsSent(this.packetsSent, {
+                serverAcks: this.serverAcks,
+                deliveredListeners: this.deliveredListeners,
+                audioState: this.audioCtx ? this.audioCtx.state : "unknown",
+                engine: this.engineName,
+              });
+            }
           }
         } catch {
           // ignore
@@ -325,6 +561,69 @@
         }
       });
 
+      // NEVER block indefinitely on await audioCtx.resume()! Race with a 350ms timeout.
+      if (audioCtx.state !== "running") {
+        await Promise.race([
+          audioCtx.resume().catch(() => {}),
+          new Promise((r) => setTimeout(r, 350)),
+        ]);
+      }
+
+      const source = audioCtx.createMediaStreamSource(stream);
+      const monitorGain = audioCtx.createGain();
+      monitorGain.gain.value = this.monitorEnabled ? 0.8 : 0.00001;
+
+      this.sourceNode = source;
+      this.monitorGain = monitorGain;
+      this.pcmQueue = [];
+      this.queuedSamples = 0;
+
+      // Try modern AudioWorkletNode first (reliable on Chrome & Android WebView), fallback to ScriptProcessorNode
+      let workletReady = false;
+      if (audioCtx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+        try {
+          const blob = new Blob([MIC_WORKLET_CODE], { type: "application/javascript" });
+          const workletUrl = URL.createObjectURL(blob);
+          this.workletUrl = workletUrl;
+          await audioCtx.audioWorklet.addModule(workletUrl);
+          const workletNode = new AudioWorkletNode(audioCtx, "rf80-mic-processor", {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+          });
+          workletNode.port.onmessage = (ev) => {
+            if (ev.data && ev.data.length) {
+              this.handleCapturedFloat32(ev.data, audioCtx.sampleRate);
+            }
+          };
+          source.connect(workletNode);
+          workletNode.connect(monitorGain);
+          monitorGain.connect(audioCtx.destination);
+          this.workletNode = workletNode;
+          this.engineName = "AudioWorklet";
+          workletReady = true;
+        } catch {
+          workletReady = false;
+        }
+      }
+
+      if (!workletReady) {
+        const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+        this.processorNode = processor;
+        this.engineName = "ScriptProcessor";
+        processor.onaudioprocess = (event) => {
+          const input = event.inputBuffer.getChannelData(0);
+          const output = event.outputBuffer.getChannelData(0);
+          for (let i = 0; i < input.length; i++) output[i] = input[i];
+          this.handleCapturedFloat32(input, audioCtx.sampleRate);
+        };
+        source.connect(processor);
+        processor.connect(monitorGain);
+        monitorGain.connect(audioCtx.destination);
+      }
+
+      // Mark live and announce mic_start ONLY AFTER the capture graph is wired!
+      this.isLive = true;
       ws.send(
         JSON.stringify({
           type: "mic_start",
@@ -339,74 +638,13 @@
         }
       }, 20000);
 
-      if (audioCtx.state === "suspended") {
-        await audioCtx.resume();
-      }
-
-      const source = audioCtx.createMediaStreamSource(stream);
-      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
-      // Use non-zero gain (0.00001) when monitor is off so Chromium/Android WebView never culls the audio graph!
-      const monitorGain = audioCtx.createGain();
-      monitorGain.gain.value = this.monitorEnabled ? 0.8 : 0.00001;
-
-      this.sourceNode = source;
-      this.processorNode = processor;
-      this.monitorGain = monitorGain;
-      this.pcmQueue = [];
-      this.queuedSamples = 0;
-
-      processor.onaudioprocess = (event) => {
-        if (!this.isLive || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-        const input = event.inputBuffer.getChannelData(0);
-        const output = event.outputBuffer.getChannelData(0);
-
-        // Pass through to output buffer (controlled by monitorGain) so audio graph stays actively clocked
-        for (let i = 0; i < input.length; i++) {
-          output[i] = input[i];
+      // Watchdog: keep trying to resume AudioContext if mobile OS suspended it during permission prompt
+      this.resumeWatchdog = setInterval(() => {
+        if (this.audioCtx && this.audioCtx.state !== "running") {
+          this.audioCtx.resume().catch(() => {});
         }
+      }, 700);
 
-        // Compute RMS level for live Mic VU meter
-        let sumSq = 0;
-        for (let i = 0; i < input.length; i++) {
-          sumSq += input[i] * input[i];
-        }
-        const rms = Math.sqrt(sumSq / input.length);
-        const level = Math.min(100, Math.round(rms * 380));
-        if (this.callbacks.onMicLevel) {
-          this.callbacks.onMicLevel(level);
-        }
-
-        const pcm16 = downsampleToInt16(input, audioCtx.sampleRate, TARGET_SAMPLE_RATE);
-        this.pcmQueue.push(pcm16);
-        this.queuedSamples += pcm16.length;
-
-        // Flush ~200ms frames (3200 samples @ 16kHz = 6.4 KB)
-        if (this.queuedSamples >= 3200) {
-          const merged = new Int16Array(this.queuedSamples);
-          let offset = 0;
-          for (const part of this.pcmQueue) {
-            merged.set(part, offset);
-            offset += part.length;
-          }
-          this.pcmQueue = [];
-          this.queuedSamples = 0;
-          try {
-            this.ws.send(merged.buffer);
-            this.packetsSent++;
-            if (this.callbacks.onPacketsSent) {
-              this.callbacks.onPacketsSent(this.packetsSent);
-            }
-          } catch {
-            // ignore transient send error
-          }
-        }
-      };
-
-      source.connect(processor);
-      processor.connect(monitorGain);
-      monitorGain.connect(audioCtx.destination);
-
-      this.isLive = true;
       if (this.callbacks.onStateChange) this.callbacks.onStateChange(true);
     }
 
@@ -428,6 +666,7 @@
       const wasLive = this.isLive;
       this.isLive = false;
       clearInterval(this.pingInterval);
+      clearInterval(this.resumeWatchdog);
 
       if (this.ws) {
         try {
@@ -441,6 +680,19 @@
         this.ws = null;
       }
 
+      if (this.workletNode) {
+        try {
+          this.workletNode.port.onmessage = null;
+          this.workletNode.disconnect();
+        } catch {
+          // ignore
+        }
+        this.workletNode = null;
+      }
+      if (this.workletUrl) {
+        try { URL.revokeObjectURL(this.workletUrl); } catch {}
+        this.workletUrl = null;
+      }
       if (this.processorNode) {
         try {
           this.processorNode.disconnect();
@@ -591,39 +843,6 @@
     return finData.track;
   }
 
-  function encodeWavBlob(int16Samples, sampleRate) {
-    const dataLength = int16Samples.length * 2;
-    const buffer = new ArrayBuffer(44 + dataLength);
-    const view = new DataView(buffer);
-
-    function writeStr(offset, str) {
-      for (let i = 0; i < str.length; i++) {
-        view.setUint8(offset + i, str.charCodeAt(i));
-      }
-    }
-
-    writeStr(0, "RIFF");
-    view.setUint32(4, 36 + dataLength, true);
-    writeStr(8, "WAVE");
-    writeStr(12, "fmt ");
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true); // PCM
-    view.setUint16(22, 1, true); // Mono
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * 2, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true);
-    writeStr(36, "data");
-    view.setUint32(40, dataLength, true);
-
-    let offset = 44;
-    for (let i = 0; i < int16Samples.length; i++) {
-      view.setInt16(offset, int16Samples[i], true);
-      offset += 2;
-    }
-    return new Blob([buffer], { type: "audio/wav" });
-  }
-
   class JingleMicRecorder {
     constructor(callbacks) {
       this.callbacks = callbacks || {};
@@ -646,11 +865,11 @@
         throw new Error("Seu navegador não permite gravar pelo microfone aqui.");
       }
 
-      // Create and resume AudioContext synchronously inside user click gesture
+      // Create and unlock AudioContext synchronously inside user click gesture
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       const audioCtx = new AudioCtx();
       this.audioCtx = audioCtx;
-      audioCtx.resume().catch(() => {});
+      unlockAudioContext(audioCtx);
 
       let stream;
       try {
@@ -659,7 +878,6 @@
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
-            channelCount: 1,
           },
           video: false,
         });
@@ -670,7 +888,12 @@
       }
       this.mediaStream = stream;
 
-      if (audioCtx.state === "suspended") await audioCtx.resume();
+      if (audioCtx.state !== "running") {
+        await Promise.race([
+          audioCtx.resume().catch(() => {}),
+          new Promise((r) => setTimeout(r, 350)),
+        ]);
+      }
 
       const source = audioCtx.createMediaStreamSource(stream);
       const processor = audioCtx.createScriptProcessor(4096, 1, 1);

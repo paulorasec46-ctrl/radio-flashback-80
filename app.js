@@ -1127,6 +1127,11 @@
               studioNowPlayingEl.textContent = count > 0 ? `${trackPart} • ${countText}` : trackPart;
             }
           },
+          onVoiceActivity: ({ framesReceived }) => {
+            if (studioIsDucked && framesReceived > 0) {
+              liveVoiceText.textContent = `AO VIVO NO MICROFONE — ${activeMicHostName || "Locutor"} falando agora • Áudio OK`;
+            }
+          },
         });
         studioListener.connect();
         studioListener.setVolume(state.volume, state.muted);
@@ -1734,6 +1739,7 @@
   let studioAdminData = null;
   let hostBroadcaster = null;
   let hostPacketsSent = 0;
+  let hostServerAcks = 0;
   let hostLiveListeners = 0;
   let jingleRecorder = null;
   let pendingRecordedJingle = null;
@@ -1761,9 +1767,11 @@
       return;
     }
     const pktLabel =
-      hostPacketsSent > 0
-        ? `NO AR • Transmitindo voz (${hostPacketsSent} pacotes enviados)`
-        : "NO AR • Microfone aberto, fale para testar a barrinha de Voz";
+      hostServerAcks > 0
+        ? `NO AR • Voz confirmada pelo servidor (${hostServerAcks} pacotes)`
+        : hostPacketsSent > 0
+          ? `NO AR • Enviando voz (${hostPacketsSent} pacotes)`
+          : "NO AR • Microfone aberto, fale agora e veja a barrinha de Voz";
     const freqLabel = studioAdminData?.config?.frequency || "89.9 FM";
     const listenerHint =
       hostLiveListeners > 0
@@ -1775,7 +1783,10 @@
   function updateHostMicUI(isLive) {
     studioMicToggleBtn.classList.toggle("is-live", isLive);
     studioMicLabel.textContent = isLive ? "Sair do microfone (NO AR)" : "Entrar falando no ar";
-    if (!isLive) hostPacketsSent = 0;
+    if (!isLive) {
+      hostPacketsSent = 0;
+      hostServerAcks = 0;
+    }
     renderHostBoothStatus(isLive);
 
     const openAdminBtn = document.getElementById("open-admin-btn");
@@ -2186,9 +2197,12 @@
         onMicLevel: (lvl) => {
           studioMicMeterFill.style.width = `${lvl}%`;
         },
-        onPacketsSent: (packets) => {
+        onPacketsSent: (packets, info) => {
           hostPacketsSent = packets;
-          if (packets === 1 || packets % 5 === 0) {
+          if (info && typeof info.serverAcks === "number") {
+            hostServerAcks = info.serverAcks;
+          }
+          if (packets === 1 || hostServerAcks === 1 || packets % 5 === 0) {
             renderHostBoothStatus(true);
           }
         },
@@ -2209,6 +2223,7 @@
       const duckLevel = Number(studioDuckSlider.value) / 100;
       const monitorEnabled = Boolean(studioMonitorToggle && studioMonitorToggle.checked);
       hostPacketsSent = 0;
+      hostServerAcks = 0;
       await hostBroadcaster.start({ hostName, duckLevel, monitorEnabled });
       showToast("Você está AO VIVO no microfone!");
     } catch (err) {
