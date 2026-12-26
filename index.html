@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20261226d" />
+  <link rel="stylesheet" href="./styles.css?v=20261226e" />
 </head>
 <body>
   <div class="app-shell">
@@ -151,8 +151,21 @@
         <p class="player-feedback hidden" id="player-feedback" role="status"></p>
       </section>
 
+      <!-- Admin Quick Control Strip (visible only to logged-in Admin) -->
+      <div class="admin-quick-bar hidden" id="admin-quick-bar" aria-label="Atalhos do Administrador">
+        <div class="admin-quick-label">
+          <span class="admin-badge">Admin</span>
+          <span>Controle Geral da Rádio</span>
+        </div>
+        <div class="admin-quick-actions">
+          <button type="button" class="btn btn-sm btn-primary" id="quick-studio-btn">Meu Estúdio &amp; Microfone</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="quick-upload-btn">+ Enviar Músicas</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="quick-admin-btn">Painel Geral</button>
+        </div>
+      </div>
+
       <!-- Stations Preset Grid -->
-      <section class="stations-section" aria-label="Estações disponíveis">
+      <section class="stations-section" id="stations-section" aria-label="Estações disponíveis">
         <div class="section-header">
           <div>
             <h2>Estações Sintonizadas</h2>
@@ -619,6 +632,6 @@
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
   <script src="./studio.js?v=20261226b" defer></script>
-  <script src="./app.js?v=20261226c" defer></script>
+  <script src="./app.js?v=20261226e" defer></script>
 </body>
 </html>
