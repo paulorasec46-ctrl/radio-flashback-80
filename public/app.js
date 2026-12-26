@@ -1513,8 +1513,8 @@
         state.currentStationId = studioSt.id;
         appBrandName = studioSt.name;
         if (brandTitleEl) brandTitleEl.textContent = studioSt.name;
-        if (brandSubtitleEl) brandSubtitleEl.textContent = `${studioSt.frequency} • Transmissão Ao Vivo 24h`;
-        document.title = `${studioSt.name} — Ao Vivo 24h`;
+        if (brandSubtitleEl) brandSubtitleEl.textContent = `${studioSt.frequency} • Muriaé - MG • Ao Vivo 24h`;
+        document.title = `${studioSt.name} — Muriaé - MG • Ao Vivo 24h`;
       } else {
         state.currentStationId = state.stations[0]?.id || null;
       }

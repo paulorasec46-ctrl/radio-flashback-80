@@ -228,7 +228,7 @@ export async function getStudioStationCard(db: D1Database): Promise<RadioStation
     genre: "Estúdio ao Vivo",
     tagline: config.tagline,
     streamUrl: "",
-    origin: `Locução: ${config.host_name}`,
+    origin: `Muriaé - MG • Locução: ${config.host_name}`,
     isStudio: true,
   };
 }
