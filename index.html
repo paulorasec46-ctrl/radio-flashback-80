@@ -455,16 +455,48 @@
             </div>
           </div>
 
+          <div class="studio-library" style="margin-bottom:18px">
+            <div class="studio-library-header">
+              <div>
+                <h3 class="admin-section-title" style="margin-bottom:2px">Banco de Músicas da Minha Rádio</h3>
+                <p class="admin-row-sub" id="studio-storage-label">Envie arquivos MP3, M4A, OGG ou WAV (até 25 MB por música).</p>
+              </div>
+              <label class="btn btn-primary btn-sm upload-label-btn" for="studio-upload-input">
+                + Enviar músicas
+              </label>
+              <input type="file" id="studio-upload-input" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav" multiple class="sr-only" />
+            </div>
+
+            <div class="upload-progress-box hidden" id="studio-upload-progress">
+              <div class="upload-progress-text" id="studio-upload-progress-text">Enviando...</div>
+              <div class="upload-progress-track">
+                <div class="upload-progress-bar" id="studio-upload-progress-bar"></div>
+              </div>
+            </div>
+
+            <div class="studio-playlist-toolbar hidden" id="studio-playlist-toolbar">
+              <span class="studio-playlist-summary" id="studio-playlist-summary">0 selecionadas para tocar direto</span>
+              <div class="studio-playlist-actions">
+                <button type="button" class="btn btn-sm btn-primary" id="studio-play-selected-btn">Tocar seleção</button>
+                <button type="button" class="btn btn-sm btn-secondary" id="studio-shuffle-btn">Embaralhar</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="studio-select-all-btn">Todas</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="studio-select-none-btn">Nenhuma</button>
+              </div>
+            </div>
+
+            <div class="admin-list" id="studio-tracks-list"></div>
+          </div>
+
           <!-- Cartucheira de Vinhetas -->
           <div class="studio-jingles-box">
             <div class="studio-library-header">
               <div>
-                <h3 class="admin-section-title" style="margin-bottom:2px">Cartucheira de Vinhetas</h3>
-                <p class="admin-row-sub">Grave no microfone ou envie MP3/WAV e jogue ao vivo por cima da música com 1 toque.</p>
+                <h3 class="admin-section-title" style="margin-bottom:2px">Cartucheira de Vinhetas (áudios curtos até 45s)</h3>
+                <p class="admin-row-sub">Grave no microfone ou envie vinhetas curtas de até 45s. Para músicas inteiras, use o Banco de Músicas acima.</p>
               </div>
               <div class="jingle-top-actions">
                 <button type="button" class="btn btn-sm btn-secondary" id="jingle-rec-btn">Gravar vinheta</button>
-                <label class="btn btn-sm btn-primary upload-label-btn" for="jingle-upload-input">+ Enviar MP3/WAV</label>
+                <label class="btn btn-sm btn-secondary upload-label-btn" for="jingle-upload-input">+ Enviar vinheta (até 45s)</label>
                 <input type="file" id="jingle-upload-input" accept="audio/*,.mp3,.wav,.m4a,.ogg" multiple class="sr-only" />
               </div>
             </div>
@@ -505,38 +537,6 @@
             </div>
 
             <div class="jingles-grid" id="studio-jingles-list"></div>
-          </div>
-
-          <div class="studio-library">
-            <div class="studio-library-header">
-              <div>
-                <h3 class="admin-section-title" style="margin-bottom:2px">Banco de Músicas da Minha Rádio</h3>
-                <p class="admin-row-sub" id="studio-storage-label">Envie arquivos MP3, M4A, OGG ou WAV (até 25 MB por música).</p>
-              </div>
-              <label class="btn btn-primary btn-sm upload-label-btn" for="studio-upload-input">
-                + Enviar músicas
-              </label>
-              <input type="file" id="studio-upload-input" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav" multiple class="sr-only" />
-            </div>
-
-            <div class="upload-progress-box hidden" id="studio-upload-progress">
-              <div class="upload-progress-text" id="studio-upload-progress-text">Enviando...</div>
-              <div class="upload-progress-track">
-                <div class="upload-progress-bar" id="studio-upload-progress-bar"></div>
-              </div>
-            </div>
-
-            <div class="studio-playlist-toolbar hidden" id="studio-playlist-toolbar">
-              <span class="studio-playlist-summary" id="studio-playlist-summary">0 selecionadas para tocar direto</span>
-              <div class="studio-playlist-actions">
-                <button type="button" class="btn btn-sm btn-primary" id="studio-play-selected-btn">Tocar seleção</button>
-                <button type="button" class="btn btn-sm btn-secondary" id="studio-shuffle-btn">Embaralhar</button>
-                <button type="button" class="btn btn-sm btn-ghost" id="studio-select-all-btn">Todas</button>
-                <button type="button" class="btn btn-sm btn-ghost" id="studio-select-none-btn">Nenhuma</button>
-              </div>
-            </div>
-
-            <div class="admin-list" id="studio-tracks-list"></div>
           </div>
 
           <form id="studio-config-form" class="admin-add-form" style="margin-top:16px">
