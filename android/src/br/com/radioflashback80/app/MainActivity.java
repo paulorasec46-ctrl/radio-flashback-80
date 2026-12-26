@@ -81,13 +81,25 @@ public class MainActivity extends Activity {
         settings.setDatabaseEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
         settings.setSupportZoom(false);
 
+        // Clear stale HTTP asset cache on launch (keeps cookies/login & localStorage intact)
+        webView.clearCache(true);
+
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
         cookieManager.setAcceptThirdPartyCookies(webView, true);
+
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+            try {
+                Intent downloadIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                startActivity(downloadIntent);
+            } catch (Exception ignored) {
+            }
+        });
 
         webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
         webView.setWebChromeClient(new WebChromeClient() {
@@ -148,8 +160,9 @@ public class MainActivity extends Activity {
                 if (uri == null) return false;
                 String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
                 String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+                String path = uri.getPath() != null ? uri.getPath().toLowerCase() : "";
 
-                if (APP_HOST.equals(host) && ("https".equals(scheme) || "http".equals(scheme))) {
+                if (APP_HOST.equals(host) && ("https".equals(scheme) || "http".equals(scheme)) && !path.endsWith(".apk")) {
                     return false;
                 }
 

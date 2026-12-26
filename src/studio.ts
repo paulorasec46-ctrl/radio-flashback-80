@@ -632,6 +632,36 @@ export async function handleStudioRoute(
       "DELETE FROM studio_tracks WHERE is_ready = 0 AND created_at < datetime('now', '-1 hour')",
     ).run();
 
+    const normalizeTrackTitle = (raw: string): string =>
+      raw
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/(\s*[-–—_]\s*copia|\s*\(\d+\)|\s+copy)+$/gi, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+
+    const existingRows = await env.DB.prepare(
+      "SELECT id, title, file_size FROM studio_tracks WHERE is_ready = 1",
+    ).all<{ id: string; title: string; file_size: number }>();
+
+    const normalizedNew = normalizeTrackTitle(title);
+    const duplicate = (existingRows.results ?? []).find((row) => {
+      if (fileSize >= 100_000 && row.file_size === fileSize) return true;
+      return normalizedNew.length >= 2 && normalizeTrackTitle(row.title) === normalizedNew;
+    });
+
+    if (duplicate) {
+      return jsonResponse(
+        {
+          error: `Música duplicada recusada: "${duplicate.title}" já está no banco da rádio.`,
+          duplicate: true,
+          existingTrackId: duplicate.id,
+        },
+        409,
+      );
+    }
+
     const maxOrderRow = await env.DB.prepare(
       "SELECT COALESCE(MAX(sort_order), 0) as max_order FROM studio_tracks WHERE is_ready = 1",
     ).first<{ max_order: number }>();
