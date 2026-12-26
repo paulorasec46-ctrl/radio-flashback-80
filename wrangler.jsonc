@@ -22,7 +22,7 @@
     "directory": "./public",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api", "/api/*", "/radio-flashback-80.apk"]
+    "run_worker_first": ["/api", "/api/*", "/ao-vivo", "/radio-flashback-80.apk", "/radio-ao-vivo.apk"]
   },
   "d1_databases": [
     {

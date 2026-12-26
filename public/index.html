@@ -5,22 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Rádio Flashback 80 — Web Rádio Anos 80</title>
   <meta name="description" content="Rádio web dos anos 80 simples, tranquila e fácil de usar. Ouça clássicos FM ao vivo, salve suas estações favoritas e compartilhe com amigos." />
-  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="icon" type="image/png" href="./logo.png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <meta name="theme-color" content="#141210" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20261226" />
+  <link rel="stylesheet" href="./styles.css?v=20261226d" />
 </head>
 <body>
   <div class="app-shell">
     <!-- Top Header -->
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <span class="brand-mark-dial"></span>
+        <div class="brand-mark">
+          <img src="./logo.png" alt="Logo da Rádio" class="brand-logo-img" />
         </div>
         <div class="brand-copy">
           <h1 id="brand-title">Rádio Flashback 80</h1>
@@ -330,12 +330,29 @@
           Enviar no WhatsApp
         </a>
         <a
+          href="./ao-vivo"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-primary btn-full"
+          id="open-solo-link-btn"
+        >
+          Abrir Link Exclusivo da Minha Rádio (/ao-vivo)
+        </a>
+        <a
+          href="./radio-ao-vivo.apk"
+          download="radio-ao-vivo.apk"
+          class="btn btn-secondary btn-full"
+          id="download-solo-apk-btn"
+        >
+          Baixar APK Exclusivo da Minha Rádio (.apk)
+        </a>
+        <a
           href="./radio-flashback-80.apk"
           download="radio-flashback-80.apk"
-          class="btn btn-secondary btn-full"
+          class="btn btn-ghost btn-full"
           id="download-apk-btn"
         >
-          Baixar App Android (.apk)
+          Baixar APK Completo com Estúdio (.apk)
         </a>
       </div>
     </div>

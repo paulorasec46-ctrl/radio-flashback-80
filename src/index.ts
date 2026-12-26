@@ -747,12 +747,22 @@ export default {
       }
     }
 
-    if (url.pathname === "/radio-flashback-80.apk") {
-      const assetRes = await env.ASSETS.fetch(request);
+    if (url.pathname === "/ao-vivo" || url.pathname === "/ao-vivo/") {
+      const targetUrl = new URL("/ao-vivo.html", url.origin);
+      const assetRes = await env.ASSETS.fetch(new Request(targetUrl.toString(), request));
       if (!assetRes.ok) return assetRes;
       const headers = new Headers(assetRes.headers);
+      headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+      return new Response(assetRes.body, { status: assetRes.status, headers });
+    }
+
+    if (url.pathname === "/radio-flashback-80.apk" || url.pathname === "/radio-ao-vivo.apk") {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (!assetRes.ok) return assetRes;
+      const filename = url.pathname.slice(1);
+      const headers = new Headers(assetRes.headers);
       headers.set("Content-Type", "application/vnd.android.package-archive");
-      headers.set("Content-Disposition", 'attachment; filename="radio-flashback-80.apk"');
+      headers.set("Content-Disposition", `attachment; filename="${filename}"`);
       return new Response(assetRes.body, { status: assetRes.status, headers });
     }
 
