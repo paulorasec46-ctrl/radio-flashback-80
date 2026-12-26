@@ -2266,6 +2266,7 @@
 
     studioUploadProgress.classList.remove("hidden");
     let uploadedCount = 0;
+    let duplicateCount = 0;
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
@@ -2278,20 +2279,36 @@
         });
         uploadedCount++;
       } catch (err) {
-        showToast(`Erro em "${file.name}": ${err.message}`);
+        if (err && err.isDuplicate) {
+          duplicateCount++;
+          studioUploadProgressText.textContent = `Duplicada recusada: "${file.name}" (${i + 1}/${files.length})`;
+        } else {
+          showToast(`Erro em "${file.name}": ${err.message}`);
+        }
       }
     }
 
     studioUploadProgress.classList.add("hidden");
     studioUploadProgressBar.style.width = "0%";
 
-    if (uploadedCount > 0) {
+    if (uploadedCount > 0 && duplicateCount > 0) {
+      showToast(
+        `${uploadedCount} música(s) adicionada(s)! ${duplicateCount} duplicada(s) foi/foram recusada(s).`,
+      );
+      await Promise.all([refreshStudioAdmin(), loadStations()]);
+    } else if (uploadedCount > 0) {
       showToast(
         uploadedCount === 1
           ? "Música adicionada ao banco da sua rádio!"
           : `${uploadedCount} músicas adicionadas ao banco da sua rádio!`,
       );
       await Promise.all([refreshStudioAdmin(), loadStations()]);
+    } else if (duplicateCount > 0) {
+      showToast(
+        duplicateCount === 1
+          ? "Música duplicada recusada: ela já existe no banco da rádio."
+          : `${duplicateCount} músicas duplicadas recusadas: já existem no banco da rádio.`,
+      );
     }
   });
 

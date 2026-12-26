@@ -547,7 +547,11 @@
 
     const initData = await initRes.json().catch(() => ({}));
     if (!initRes.ok) {
-      throw new Error(initData.error || "Não foi possível iniciar o envio da música.");
+      const err = new Error(initData.error || "Não foi possível iniciar o envio da música.");
+      if (initRes.status === 409 || initData.duplicate) {
+        err.isDuplicate = true;
+      }
+      throw err;
     }
 
     const trackId = initData.trackId;
