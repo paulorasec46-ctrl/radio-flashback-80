@@ -30,6 +30,54 @@
       "database_name": "radio-flashback-80-db",
       "database_id": "e15b745a-c9e1-4543-ace3-43d98e201630",
       "migrations_dir": "migrations"
+    },
+    {
+      "binding": "MEDIA_DB_1",
+      "database_name": "radio-flashback-80-media-1",
+      "database_id": "dd335c09-c422-4194-8a21-20f97293d167",
+      "migrations_dir": "migrations-media"
+    },
+    {
+      "binding": "MEDIA_DB_2",
+      "database_name": "radio-flashback-80-media-2",
+      "database_id": "5fc2954a-e959-4b27-9f05-7e9d2694b5b7",
+      "migrations_dir": "migrations-media"
+    },
+    {
+      "binding": "MEDIA_DB_3",
+      "database_name": "radio-flashback-80-media-3",
+      "database_id": "1830ed3f-f735-4882-a4ec-b2a5d08b0998",
+      "migrations_dir": "migrations-media"
+    },
+    {
+      "binding": "MEDIA_DB_4",
+      "database_name": "radio-flashback-80-media-4",
+      "database_id": "dcd751c2-2042-4a58-8058-21d80b41edc3",
+      "migrations_dir": "migrations-media"
+    },
+    {
+      "binding": "MEDIA_DB_5",
+      "database_name": "radio-flashback-80-media-5",
+      "database_id": "67a50e17-97f1-4d0b-b054-dd3413b7eb78",
+      "migrations_dir": "migrations-media"
+    },
+    {
+      "binding": "MEDIA_DB_6",
+      "database_name": "radio-flashback-80-media-6",
+      "database_id": "fc2c4330-8073-44dd-a071-48dc1812d95f",
+      "migrations_dir": "migrations-media"
+    },
+    {
+      "binding": "MEDIA_DB_7",
+      "database_name": "radio-flashback-80-media-7",
+      "database_id": "7bf2627f-e72a-474d-9456-d67d50dc4b1d",
+      "migrations_dir": "migrations-media"
+    },
+    {
+      "binding": "MEDIA_DB_8",
+      "database_name": "radio-flashback-80-media-8",
+      "database_id": "940c64de-83c8-483b-a9fd-743c8929c546",
+      "migrations_dir": "migrations-media"
     }
   ],
   "durable_objects": {

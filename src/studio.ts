@@ -3,6 +3,9 @@ import type { RadioStation } from "./stations";
 
 export const STUDIO_STATION_ID = "studio-live";
 export const STUDIO_CHUNK_SIZE = 256 * 1024; // 256 KB per D1 BLOB chunk
+const SHARD_SAFE_LIMIT_BYTES = 400 * 1024 * 1024; // 400 MB safe cap per 500 MB free D1 shard
+const MEDIA_SHARD_COUNT = 8; // MEDIA_DB_1 .. MEDIA_DB_8
+const CHUNK_FETCH_BATCH = 4; // Read 4 chunks (1 MB) per SQL query to stay well under Workers Free 50-query cap
 const MAX_TRACK_BYTES = 25 * 1024 * 1024; // 25 MB max per track
 const MAX_JINGLE_BYTES = 6 * 1024 * 1024; // 6 MB max per jingle
 const ALLOWED_MIME_PREFIXES = [
@@ -17,6 +20,20 @@ const ALLOWED_MIME_PREFIXES = [
   "audio/wave",
   "audio/webm",
 ];
+
+function getMediaShardDb(env: Env, shard: number): D1Database {
+  switch (shard) {
+    case 1: return env.MEDIA_DB_1;
+    case 2: return env.MEDIA_DB_2;
+    case 3: return env.MEDIA_DB_3;
+    case 4: return env.MEDIA_DB_4;
+    case 5: return env.MEDIA_DB_5;
+    case 6: return env.MEDIA_DB_6;
+    case 7: return env.MEDIA_DB_7;
+    case 8: return env.MEDIA_DB_8;
+    default: return env.DB;
+  }
+}
 
 export interface StudioConfigRow {
   app_name: string;
@@ -42,6 +59,7 @@ export interface StudioTrackRow {
   chunk_count: number;
   sort_order: number;
   in_rotation: number;
+  storage_shard: number;
   created_at: string;
 }
 
@@ -93,6 +111,7 @@ export interface StudioStateResponse {
   tracks: StudioTrackDto[];
   jingles: StudioJingleDto[];
   totalStorageBytes: number;
+  maxStorageBytes: number;
   nowPlaying: {
     track: StudioTrackDto;
     startedAt: number;
@@ -183,7 +202,7 @@ async function getConfigRow(db: D1Database): Promise<StudioConfigRow> {
 async function getReadyTracks(db: D1Database): Promise<StudioTrackRow[]> {
   const res = await db
     .prepare(
-      "SELECT id, title, artist, duration_sec, mime_type, file_size, chunk_count, sort_order, in_rotation, created_at FROM studio_tracks WHERE is_ready = 1 ORDER BY sort_order ASC, created_at ASC",
+      "SELECT id, title, artist, duration_sec, mime_type, file_size, chunk_count, sort_order, in_rotation, storage_shard, created_at FROM studio_tracks WHERE is_ready = 1 ORDER BY sort_order ASC, created_at ASC",
     )
     .all<StudioTrackRow>();
   return res.results ?? [];
@@ -296,6 +315,11 @@ export async function resolveStudioState(env: Env): Promise<StudioStateResponse>
     }
   }
 
+  const shard0UsedBytes =
+    tracks.filter((t) => (t.storage_shard || 0) === 0).reduce((sum, t) => sum + (t.file_size || 0), 0) +
+    jingles.reduce((sum, j) => sum + (j.file_size || 0), 0);
+  const maxStorageBytes = Math.max(shard0UsedBytes, 300 * 1024 * 1024) + MEDIA_SHARD_COUNT * SHARD_SAFE_LIMIT_BYTES;
+
   return {
     config: {
       appName: config.app_name || "Rádio Flashback 80",
@@ -311,6 +335,7 @@ export async function resolveStudioState(env: Env): Promise<StudioStateResponse>
     tracks: trackDtos,
     jingles: jingleDtos,
     totalStorageBytes,
+    maxStorageBytes,
     nowPlaying,
     live: {
       micLive: live.micLive,
@@ -330,7 +355,7 @@ function toUint8Array(raw: unknown): Uint8Array {
 
 async function streamChunkedAudio(
   request: Request,
-  env: Env,
+  chunkDb: D1Database,
   item: { id: string; mime_type: string; file_size: number },
   chunkTable: "studio_track_chunks" | "studio_jingle_chunks",
   idColumn: "track_id" | "jingle_id",
@@ -380,7 +405,7 @@ async function streamChunkedAudio(
 
   const startChunk = Math.floor(start / STUDIO_CHUNK_SIZE);
   const endChunk = Math.floor(end / STUDIO_CHUNK_SIZE);
-  const querySql = `SELECT data FROM ${chunkTable} WHERE ${idColumn} = ?1 AND chunk_index = ?2 LIMIT 1`;
+  const batchQuerySql = `SELECT chunk_index, data FROM ${chunkTable} WHERE ${idColumn} = ?1 AND chunk_index >= ?2 AND chunk_index <= ?3 ORDER BY chunk_index ASC`;
 
   let currentChunk = startChunk;
   const stream = new ReadableStream<Uint8Array>({
@@ -389,23 +414,29 @@ async function streamChunkedAudio(
         controller.close();
         return;
       }
-      const chunkIdx = currentChunk++;
-      const row = await env.DB.prepare(querySql)
-        .bind(item.id, chunkIdx)
-        .first<{ data: unknown }>();
+      const batchStart = currentChunk;
+      const batchEnd = Math.min(endChunk, batchStart + CHUNK_FETCH_BATCH - 1);
+      currentChunk = batchEnd + 1;
 
-      if (!row) {
+      const res = await chunkDb
+        .prepare(batchQuerySql)
+        .bind(item.id, batchStart, batchEnd)
+        .all<{ chunk_index: number; data: unknown }>();
+
+      const rows = res.results ?? [];
+      if (rows.length === 0) {
         controller.close();
         return;
       }
 
-      const bytes = toUint8Array(row.data);
-      const chunkByteStart = chunkIdx * STUDIO_CHUNK_SIZE;
-      const sliceStart = Math.max(0, start - chunkByteStart);
-      const sliceEnd = Math.min(bytes.byteLength, end - chunkByteStart + 1);
-
-      if (sliceEnd > sliceStart) {
-        controller.enqueue(bytes.subarray(sliceStart, sliceEnd));
+      for (const row of rows) {
+        const bytes = toUint8Array(row.data);
+        const chunkByteStart = row.chunk_index * STUDIO_CHUNK_SIZE;
+        const sliceStart = Math.max(0, start - chunkByteStart);
+        const sliceEnd = Math.min(bytes.byteLength, end - chunkByteStart + 1);
+        if (sliceEnd > sliceStart) {
+          controller.enqueue(bytes.subarray(sliceStart, sliceEnd));
+        }
       }
     },
   });
@@ -477,19 +508,20 @@ export async function handleStudioRoute(
     return jsonResponse(state);
   }
 
-  // Public streaming track audio
+  // Public streaming track audio (reads from the track's assigned D1 shard)
   const audioMatch = /^\/api\/studio\/tracks\/([^/]+)\/audio$/.exec(path);
   if (audioMatch && (method === "GET" || method === "HEAD")) {
     const trackId = decodeURIComponent(audioMatch[1]);
     const track = await env.DB.prepare(
-      "SELECT id, mime_type, file_size FROM studio_tracks WHERE id = ?1 AND is_ready = 1 LIMIT 1",
+      "SELECT id, mime_type, file_size, storage_shard FROM studio_tracks WHERE id = ?1 AND is_ready = 1 LIMIT 1",
     )
       .bind(trackId)
-      .first<{ id: string; mime_type: string; file_size: number }>();
+      .first<{ id: string; mime_type: string; file_size: number; storage_shard: number }>();
     if (!track || track.file_size <= 0) {
       return jsonResponse({ error: "Música não encontrada." }, 404);
     }
-    return streamChunkedAudio(request, env, track, "studio_track_chunks", "track_id");
+    const chunkDb = getMediaShardDb(env, track.storage_shard || 0);
+    return streamChunkedAudio(request, chunkDb, track, "studio_track_chunks", "track_id");
   }
 
   // Public streaming jingle audio
@@ -504,7 +536,7 @@ export async function handleStudioRoute(
     if (!jingle || jingle.file_size <= 0) {
       return jsonResponse({ error: "Vinheta não encontrada." }, 404);
     }
-    return streamChunkedAudio(request, env, jingle, "studio_jingle_chunks", "jingle_id");
+    return streamChunkedAudio(request, env.DB, jingle, "studio_jingle_chunks", "jingle_id");
   }
 
   // Real-time WebSocket for studio listeners + admin live microphone
@@ -628,6 +660,13 @@ export async function handleStudioRoute(
       return jsonResponse({ error: "Contagem de partes inválida para este arquivo." }, 400);
     }
 
+    const staleRows = await env.DB.prepare(
+      "SELECT id, storage_shard FROM studio_tracks WHERE is_ready = 0 AND created_at < datetime('now', '-1 hour')",
+    ).all<{ id: string; storage_shard: number }>();
+    for (const stale of staleRows.results ?? []) {
+      const shardDb = getMediaShardDb(env, stale.storage_shard || 0);
+      await shardDb.prepare("DELETE FROM studio_track_chunks WHERE track_id = ?1").bind(stale.id).run();
+    }
     await env.DB.prepare(
       "DELETE FROM studio_tracks WHERE is_ready = 0 AND created_at < datetime('now', '-1 hour')",
     ).run();
@@ -642,8 +681,8 @@ export async function handleStudioRoute(
         .toLowerCase();
 
     const existingRows = await env.DB.prepare(
-      "SELECT id, title, file_size FROM studio_tracks WHERE is_ready = 1",
-    ).all<{ id: string; title: string; file_size: number }>();
+      "SELECT id, title, file_size, storage_shard FROM studio_tracks WHERE is_ready = 1",
+    ).all<{ id: string; title: string; file_size: number; storage_shard: number }>();
 
     const normalizedNew = normalizeTrackTitle(title);
     const duplicate = (existingRows.results ?? []).find((row) => {
@@ -662,6 +701,29 @@ export async function handleStudioRoute(
       );
     }
 
+    // Pick the first dedicated media shard (1..8) with room under 400 MB
+    const shardUsage = new Map<number, number>();
+    for (const row of existingRows.results ?? []) {
+      const s = row.storage_shard || 0;
+      shardUsage.set(s, (shardUsage.get(s) ?? 0) + (row.file_size || 0));
+    }
+    let targetShard = -1;
+    for (let s = 1; s <= MEDIA_SHARD_COUNT; s++) {
+      if ((shardUsage.get(s) ?? 0) + fileSize <= SHARD_SAFE_LIMIT_BYTES) {
+        targetShard = s;
+        break;
+      }
+    }
+    if (targetShard === -1) {
+      return jsonResponse(
+        {
+          error:
+            "Espaço gratuito de 3,4 GB cheio! Para passar de 500–2.000 músicas, ative o Cloudflare R2 (10 GB grátis).",
+        },
+        507,
+      );
+    }
+
     const maxOrderRow = await env.DB.prepare(
       "SELECT COALESCE(MAX(sort_order), 0) as max_order FROM studio_tracks WHERE is_ready = 1",
     ).first<{ max_order: number }>();
@@ -670,13 +732,13 @@ export async function handleStudioRoute(
     const nextOrder = (maxOrderRow?.max_order ?? 0) + 1;
 
     await env.DB.prepare(
-      `INSERT INTO studio_tracks (id, title, artist, duration_sec, mime_type, file_size, chunk_count, is_ready, sort_order)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)`,
+      `INSERT INTO studio_tracks (id, title, artist, duration_sec, mime_type, file_size, chunk_count, is_ready, sort_order, storage_shard)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9)`,
     )
-      .bind(trackId, title, artist, durationSec, mimeType, fileSize, chunkCount, nextOrder)
+      .bind(trackId, title, artist, durationSec, mimeType, fileSize, chunkCount, nextOrder, targetShard)
       .run();
 
-    return jsonResponse({ trackId, chunkSize: STUDIO_CHUNK_SIZE }, 201);
+    return jsonResponse({ trackId, chunkSize: STUDIO_CHUNK_SIZE, storageShard: targetShard }, 201);
   }
 
   const chunkMatch = /^\/api\/admin\/studio\/tracks\/([^/]+)\/chunk\/(\d+)$/.exec(path);
@@ -688,10 +750,10 @@ export async function handleStudioRoute(
     const chunkIndex = parseInt(chunkMatch[2], 10);
 
     const track = await env.DB.prepare(
-      "SELECT id, chunk_count, is_ready FROM studio_tracks WHERE id = ?1 LIMIT 1",
+      "SELECT id, chunk_count, is_ready, storage_shard FROM studio_tracks WHERE id = ?1 LIMIT 1",
     )
       .bind(trackId)
-      .first<{ id: string; chunk_count: number; is_ready: number }>();
+      .first<{ id: string; chunk_count: number; is_ready: number; storage_shard: number }>();
 
     if (!track || track.is_ready === 1) {
       return jsonResponse({ error: "Upload inválido ou já finalizado." }, 404);
@@ -705,9 +767,9 @@ export async function handleStudioRoute(
       return jsonResponse({ error: "Tamanho da parte inválido." }, 400);
     }
 
-    await env.DB.prepare(
-      "INSERT OR REPLACE INTO studio_track_chunks (track_id, chunk_index, data) VALUES (?1, ?2, ?3)",
-    )
+    const chunkDb = getMediaShardDb(env, track.storage_shard || 0);
+    await chunkDb
+      .prepare("INSERT OR REPLACE INTO studio_track_chunks (track_id, chunk_index, data) VALUES (?1, ?2, ?3)")
       .bind(trackId, chunkIndex, new Uint8Array(buf))
       .run();
 
@@ -721,16 +783,16 @@ export async function handleStudioRoute(
 
     const trackId = decodeURIComponent(finalizeMatch[1]);
     const track = await env.DB.prepare(
-      "SELECT id, title, artist, duration_sec, mime_type, file_size, chunk_count, sort_order, in_rotation, created_at FROM studio_tracks WHERE id = ?1 LIMIT 1",
+      "SELECT id, title, artist, duration_sec, mime_type, file_size, chunk_count, sort_order, in_rotation, storage_shard, created_at FROM studio_tracks WHERE id = ?1 LIMIT 1",
     )
       .bind(trackId)
       .first<StudioTrackRow>();
 
     if (!track) return jsonResponse({ error: "Música não encontrada." }, 404);
 
-    const countRow = await env.DB.prepare(
-      "SELECT COUNT(*) as total FROM studio_track_chunks WHERE track_id = ?1",
-    )
+    const chunkDb = getMediaShardDb(env, track.storage_shard || 0);
+    const countRow = await chunkDb
+      .prepare("SELECT COUNT(*) as total FROM studio_track_chunks WHERE track_id = ?1")
       .bind(trackId)
       .first<{ total: number }>();
 
@@ -811,7 +873,11 @@ export async function handleStudioRoute(
     if (auth instanceof Response) return auth;
 
     const trackId = decodeURIComponent(trackItemMatch[1]);
-    await env.DB.prepare("DELETE FROM studio_track_chunks WHERE track_id = ?1").bind(trackId).run();
+    const trackRow = await env.DB.prepare("SELECT storage_shard FROM studio_tracks WHERE id = ?1 LIMIT 1")
+      .bind(trackId)
+      .first<{ storage_shard: number }>();
+    const chunkDb = getMediaShardDb(env, trackRow?.storage_shard || 0);
+    await chunkDb.prepare("DELETE FROM studio_track_chunks WHERE track_id = ?1").bind(trackId).run();
     await env.DB.prepare("DELETE FROM studio_tracks WHERE id = ?1").bind(trackId).run();
 
     const config = await getConfigRow(env.DB);
