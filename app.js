@@ -1755,8 +1755,10 @@
 
   function formatBytes(bytes) {
     if (!bytes || bytes < 1024) return "0 KB";
+    const gb = bytes / (1024 * 1024 * 1024);
+    if (gb >= 1) return `${gb.toFixed(2).replace(".", ",")} GB`;
     const mb = bytes / (1024 * 1024);
-    if (mb >= 1) return `${mb.toFixed(1)} MB`;
+    if (mb >= 1) return `${mb.toFixed(1).replace(".", ",")} MB`;
     return `${Math.round(bytes / 1024)} KB`;
   }
 
@@ -1933,10 +1935,11 @@
       studioAutodjTrack.textContent = "Nenhuma música no banco ainda";
     }
 
+    const maxBytes = data.maxStorageBytes || 3.5 * 1024 * 1024 * 1024;
     studioStorageLabel.textContent =
       totalTracks > 0
-        ? `${totalTracks} música(s) no banco • ${formatBytes(data.totalStorageBytes)} usados de 450 MB grátis`
-        : "Envie arquivos MP3, M4A, OGG ou WAV (até 25 MB por música).";
+        ? `${totalTracks} música(s) no banco • ${formatBytes(data.totalStorageBytes)} usados de ${formatBytes(maxBytes)} grátis`
+        : `Envie arquivos MP3, M4A, OGG ou WAV (até 25 MB por música • ${formatBytes(maxBytes)} grátis).`;
 
     if (totalTracks > 0) {
       studioPlaylistToolbar.classList.remove("hidden");
