@@ -89,13 +89,15 @@ export class RadioStudioDO extends DurableObject<Env> {
     }
   }
 
-  private broadcastBinaryToListeners(chunk: ArrayBuffer, sender: WebSocket): void {
+  private broadcastBinaryToListeners(chunk: ArrayBuffer, sender: WebSocket): number {
+    let delivered = 0;
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === sender) continue;
       const att = ws.deserializeAttachment() as WsAttachment | null;
       if (att?.role === "host") continue;
       try {
         ws.send(chunk);
+        delivered++;
       } catch {
         try {
           ws.close(1011, "send_failed");
@@ -104,6 +106,7 @@ export class RadioStudioDO extends DurableObject<Env> {
         }
       }
     }
+    return delivered;
   }
 
   async getLiveState(): Promise<StudioBroadcastState> {
@@ -206,14 +209,19 @@ export class RadioStudioDO extends DurableObject<Env> {
         bytes = copy.buffer;
       }
       if (bytes.byteLength === 0 || bytes.byteLength > 65_536) return;
-      this.broadcastBinaryToListeners(bytes, ws);
+      const delivered = this.broadcastBinaryToListeners(bytes, ws);
+      try {
+        ws.send(JSON.stringify({ type: "voice_ack", delivered, bytes: bytes.byteLength }));
+      } catch {
+        // ignore ack send failure
+      }
       return;
     }
 
     // Control messages (JSON)
-    let parsed: { type?: string; hostName?: string; duckLevel?: number } | null = null;
+    let parsed: { type?: string; hostName?: string; duckLevel?: number; pcm?: string } | null = null;
     try {
-      parsed = JSON.parse(message) as { type?: string; hostName?: string; duckLevel?: number };
+      parsed = JSON.parse(message) as { type?: string; hostName?: string; duckLevel?: number; pcm?: string };
     } catch {
       return;
     }
